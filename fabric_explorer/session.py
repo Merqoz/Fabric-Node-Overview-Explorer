@@ -3,7 +3,9 @@
 Opening a workspace fetches only the high-level map (one list of items, one list of lakehouses,
 the folders). An item's content is fetched when you select it, once: the derived result (nodes,
 edges, details) is cached, and only Rescan fetches it again. Two requests for the same item at
-the same time share one fetch.
+the same time share one fetch. Saving a project (projects.py) writes a workspace's cache to disk,
+with the column lineage of what was read (column_lineage/persist.py); opening the project puts it
+back, so it isn't read from Fabric again.
 """
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ import threading
 import time
 from typing import Optional
 
-from .column_lineage import ColumnLineageService
+from .column_lineage import ColumnLineageService, persist
 from .fabric_api import FABRIC_API, ApiError
 from .links import item_url, parse_link, workspace_url
 from .parse.onelake import is_guid
@@ -299,8 +301,13 @@ class Session:
         def helpers_of(nb: dict) -> dict:
             """Functions of a notebook pulled in with %run (it is read, as for its constants)."""
             exports_of(nb)
+            key = (ws_id, nb["id"])
             with self._lock:
-                prog = self._programs.get((ws_id, nb["id"]))
+                prog, flight = self._programs.get(key), self._flights.get(key)
+            if prog is None and flight is not None and nb["id"] not in chain:
+                flight.event.wait(timeout=30)      # being read (again) right now: its functions come with that read
+                with self._lock:
+                    prog = self._programs.get(key)
             return dict(getattr(prog, "helpers", {}) or {})
 
         ctx = ScanContext(self, w, it, exports_of, helpers_of)
@@ -352,9 +359,73 @@ class Session:
             self._columns[key] = res
         return res
 
+    # ------------------------------------------------------------------ saved projects (projects.py)
+    def export_workspace(self, ws_id: str) -> dict:
+        """Everything read for one workspace, to save as a project: its map, every item read, the
+        column names of its tables (and of tables elsewhere that its items use), and what each item
+        read does to columns (its column lineage)."""
+        ws_id = str(ws_id or "").lower()
+        with self._lock:
+            w = self._ws.get(ws_id)
+            if w is None:
+                raise ValueError("Open the workspace before saving it as a project.")
+            scans = [s for (ws, _), s in self._scans.items() if ws == ws_id]
+            ids = {it["id"] for it in w.items}
+            for s in scans:
+                ids.update(str(n.get("id"))[5:] for n in s.get("nodes") or [] if str(n.get("id", "")).startswith("item:"))
+            columns = [{"key": list(k), "value": v} for k, v in self._columns.items() if k[0] == ws_id or k[1] in ids]
+            progs = [(item, p) for (ws, item), p in self._programs.items() if ws == ws_id]
+        programs = []
+        for item, p in progs:
+            try:
+                programs.append({"itemId": item, **persist.dump(p)})
+            except (TypeError, ValueError, RecursionError):
+                pass                        # that item's column lineage is worked out again when it is refreshed
+        return {"workspace": {"info": w.info, "items": list(w.items), "folders": list(w.folders),
+                              "lakehouses": dict(w.lakehouses), "notes": list(w.notes), "loadedAt": w.loaded_at},
+                "scans": scans, "columns": columns, "programs": programs}
+
+    def import_workspace(self, cache: dict) -> str:
+        """Put a saved project's cache back in memory, in place of what was known about its workspace,
+        so nothing in it is read from Fabric again. Returns the workspace id."""
+        wd = cache.get("workspace") if isinstance(cache, dict) else None
+        info = wd.get("info") if isinstance(wd, dict) else None
+        ws_id = str((info or {}).get("id") or "").lower() if isinstance(info, dict) else ""
+        if not ws_id or not isinstance(wd.get("items"), list):
+            raise ValueError("The project's cache.json doesn't contain a workspace.")
+        items = [_norm(i, ws_id) for i in wd["items"] if isinstance(i, dict)]
+        w = WorkspaceData(info, items, list(wd.get("folders") or []), dict(wd.get("lakehouses") or {}),
+                          list(wd.get("notes") or []))
+        w.loaded_at = str(wd.get("loadedAt") or w.loaded_at)
+        programs = {}
+        for p in cache.get("programs") or []:
+            try:
+                prog = persist.load(p) if isinstance(p, dict) and p.get("itemId") else None
+            except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
+                prog = None                 # left out: refreshing the item works it out again
+            if prog is not None:
+                programs[(ws_id, str(p["itemId"]).lower())] = prog
+        with self._lock:
+            self._ws[ws_id] = w
+            self._ws_names[ws_id] = w.name
+            for key in [k for k in self._scans if k[0] == ws_id]:
+                del self._scans[key]
+            for key in [k for k in self._programs if k[0] == ws_id]:
+                del self._programs[key]
+            for s in cache.get("scans") or []:
+                if isinstance(s, dict) and s.get("itemId"):
+                    self._scans[(ws_id, str(s["itemId"]).lower())] = s
+            self._programs.update((k, p) for k, p in programs.items() if k in self._scans)
+            for c in cache.get("columns") or []:
+                k, v = (c.get("key"), c.get("value")) if isinstance(c, dict) else (None, None)
+                if isinstance(k, list) and len(k) == 4 and isinstance(v, dict):
+                    self._columns[tuple(str(x).lower() for x in k)] = v
+        return ws_id
+
     def hello(self) -> dict:
         from . import __version__
-        return {"version": __version__, "account": self.account or getattr(self.client.signin, "account",
-                                                                            lambda: "")(),
+        signin = getattr(self.client, "signin", None)
+        return {"version": __version__, "account": self.account or getattr(signin, "account", lambda: "")(),
                 "workspaceId": self.default_workspace, "startItem": self.start_item, "portal": self.portal,
-                "demo": self.demo, "concurrency": self.concurrency, "openGroups": self.open_groups}
+                "demo": self.demo, "concurrency": self.concurrency, "openGroups": self.open_groups,
+                "signedIn": bool(self.demo or getattr(signin, "record", None) is not None)}

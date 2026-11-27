@@ -93,6 +93,14 @@ class ColumnLineageService:
         w = self.s.workspace_data(ws_id)
         return sum(1 for it in w.items if it["type"] in LINEAGE_TYPES and self.s.cached_scan(ws_id, it["id"]) is None)
 
+    def _stale(self, ws_id: str) -> list:
+        """Items read, but without their column lineage: opened from a project saved by an earlier
+        version of Fabric Explorer, which didn't keep it. Reading them again works it out."""
+        w = self.s.workspace_data(ws_id)
+        return [it["id"] for it in w.items if it["type"] in LINEAGE_TYPES
+                and (self.s.cached_scan(ws_id, it["id"]) or {}).get("status") == "ok"
+                and self.s.program(ws_id, it["id"]) is None]
+
     @staticmethod
     def _unfollowed(scan: dict, prog, me: str) -> tuple:
         """(inputs, outputs) the map links to the notebook that its column program doesn't have."""
@@ -145,7 +153,10 @@ class ColumnLineageService:
                     "hint": scan.get("hint", "")}
         prog = self.s.program(ws_id, notebook_id)
         if prog is None:
-            return {**base, "error": "Its columns couldn't be worked out.", "hint": "Refresh it and try again."}
+            return {**base, "error": "Its column lineage wasn't kept in the saved project it comes from.",
+                    "hint": "The project was saved by an earlier version of Fabric Explorer. Refresh it to read it "
+                            "again from Fabric; the next Save keeps its column lineage.",
+                    "stale": [notebook_id]}
         unfollowed = self._unfollowed(scan, prog, f"item:{notebook_id}")
         stages, bi = self._read(ws_id) if scope == "full" else ([], None)
         others = self._connected(prog, [(i, p) for i, p in stages if i["id"] != notebook_id]) if stages else []
@@ -187,7 +198,7 @@ class ColumnLineageService:
                              bi=bi if direction != "in" else None)
         return {"mode": "datasets", "focus": focus, "focusKind": kind or ("table" if focus else ""), "scope": scope,
                 "direction": "in" if kind else direction, "allColumns": all_columns,
-                "read": len(stages), "unread": self._unread(ws_id), **view}
+                "read": len(stages), "unread": self._unread(ws_id), "stale": self._stale(ws_id), **view}
 
     # ------------------------------------------------------------------ export
     def export(self, ws_id: str, refresh: bool = False) -> dict:

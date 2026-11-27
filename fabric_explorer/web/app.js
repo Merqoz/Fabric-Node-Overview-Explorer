@@ -8,6 +8,8 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // name order with the numbers in order (nb_2 before nb_10); one collator, far quicker than localeCompare with options
+  const numOrder = new Intl.Collator(undefined, {numeric: true}).compare;
   // The session key comes with the link the server prints. It is kept in this browser (this origin
   // only), so a link to a view without the key opens while the same Fabric Explorer runs.
   const HASH = new URLSearchParams(location.hash.slice(1));
@@ -21,14 +23,17 @@
     get(k, d) { try { const v = localStorage.getItem("fx." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("fx." + k, JSON.stringify(v)); } catch { /* private mode */ } },
   };
+  // this page's own id: the app's window knows it has been closed when its page says bye
+  const PAGE = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
   async function api(path, body) {
+    const headers = {"X-Session": KEY, "X-Page": PAGE};
     let res;
     try {
-      res = await fetch(path, body === undefined ? {headers: {"X-Session": KEY}} : {
-        method: "POST", headers: {"X-Session": KEY, "Content-Type": "application/json"}, body: JSON.stringify(body)});
+      res = await fetch(path, body === undefined ? {headers} : {
+        method: "POST", headers: {...headers, "Content-Type": "application/json"}, body: JSON.stringify(body)});
     } catch {
-      throw Object.assign(new Error("Fabric Explorer isn't running any more."), {hint: "Start it again with python run.py, then open the address it prints."});
+      throw Object.assign(new Error("Fabric Explorer isn't running any more."), {hint: S.hello.desktop ? "Close this window and start Fabric Explorer again." : "Start it again with python run.py, then open the address it prints."});
     }
     let data = null;
     try { data = await res.json(); } catch { /* not JSON */ }
@@ -68,24 +73,34 @@
 
   // ============================================================ state
   const S = {
-    hello: {}, ws: null, wsData: null, folders: new Map(), lakeInfo: {}, wsList: null,
+    hello: {}, ws: null, wsData: null, folders: new Map(), lakeInfo: {}, wsList: null, project: null,
     groupMode: store.get("groupMode", "type"),
-    opts: Object.assign({tables: true, areas: true, structure: true, settings: true, flow: true, snap: true}, store.get("opts", {})),
+    // Configuration layout 1 or 2 (how the map is arranged); an older copy kept "struct" / "free" under another key
+    layout: store.get("configLayout", 1) === 2 ? 2 : 1,
+    opts: Object.assign({tables: true, areas: true, structure: true, settings: true, snap: true}, store.get("opts", {})),
     hl: store.get("hl", "full"),
     nodes: new Map(), edges: new Map(), scans: new Map(), busy: new Map(),
     queue: [], running: 0, batch: {total: 0, done: 0}, concurrency: 4,
     shown: new Set(), hidden: new Set(), expanded: new Set(), contents: new Set(), treeOpen: new Set(), subState: new Map(),
     leftTab: "structure", colCache: new Map(), colLoading: new Set(), colTarget: null,
-    layout: "struct", tween: null, multi: new Set(), offsets: new Map(), space: false, focusOpen: true, ddOpen: new Set(), ddSec: new Map(), ddSecIds: new Map(), treeDD: new Set(), quietReads: new Set(), folderMode: new Set(), folderVis: new Map(), focusIds: null, focusSig: "", bigCascade: 300, threadDir: store.get("threadDir", "both"), focusMode: null, addedBy: new Map(), pendingExpand: new Map(), pinned: null, colsOnMap: new Map(), modelColsOpen: new Map(),
+    tween: null, multi: new Set(), offsets: new Map(), offsets2: new Map(), space: false, focusOpen: true, ddOpen: new Set(), ddSec: new Map(), ddSecIds: new Map(), treeDD: new Set(), quietReads: new Set(), folderMode: new Set(), folderVis: new Map(), focusIds: null, bigCascade: 300, threadDir: store.get("threadDir", "both"), focusMode: null, addedBy: new Map(), pendingExpand: new Map(), pinned: null, colsOnMap: new Map(), modelColsOpen: new Map(),
     modelColsVisibleOnly: store.get("modelColsVisibleOnly", false), colStale: new Set(),
     focusAnchor: null, focusExtra: new Set(), focusOut: new Set(), flash: null, rowOrder: new Map(), secOrder: new Map(), linkedOnly: new Set(), lastDropped: new Set(), tableLinks: store.get("tableLinks", {}), dsScope: store.get("dsScope", "map"), dsFilter: "all",
     sel: null, selEdge: null, active: null, hover: null, hoverEdge: null, press: null,
-    view: {x: 0, y: 0, k: 1}, alpha: 0, logLast: 0, logRows: [], treeFilter: "", loadedAt: "",
+    view: {x: 0, y: 0, k: 1}, logLast: 0, logRows: [], treeFilter: "", loadedAt: "",
   };
   let V = {nodes: [], edges: [], vis: new Set(), out: new Map(), inn: new Map(), adj: new Map()};
 
   // ============================================================ theme and colour
   let C = {}, FONT = "sans-serif";
+  const F = {};                       // the map's fonts as canvas font strings, made again when the theme is read
+  function setFonts() {
+    const f = (style, px) => `${style} ${px}px ${FONT}`;
+    Object.assign(F, {item: f(500, 12.5), lake: f(600, 13.5), small: f(500, 11.5), group: f(600, 12.5), tiny: f(400, 10.5),
+      head: f(600, 11), pill: f(600, 12), mark: f(700, 11), badge: f(700, 10), far: f(600, 11.5),
+      col: [f(400, 11), f(600, 11), f("italic 400", 11), f("italic 600", 11)]});      // a table's columns: [hidden * 2 + used]
+  }
+  setFonts();
   const MEDALLION = [["bronze", "#A96B33"], ["silver", "#7D8B98"], ["gold", "#B8901A"], ["platinum", "#5E8C8A"]];
   const PALETTE = ["#1E7F86", "#6A4C93", "#3F7F3F", "#2F5D8A", "#A23B72", "#8A5A00", "#4F6D7A", "#9C4F2E"];
   function readColors() {
@@ -94,22 +109,32 @@
       C[k] = cs.getPropertyValue("--c-" + k).trim();
     C.areaFill = parseFloat(cs.getPropertyValue("--area-fill")) || 0.1;
     FONT = cs.getPropertyValue("--font-ui").trim() || "sans-serif";
+    setFonts();
   }
   function applyTheme(t) {
     document.documentElement.dataset.theme = t;
     $("#theme").textContent = t === "blueprint" ? "Sheet" : "Blueprint";
     store.set("theme", t);
     readColors();
-    measureCache.clear();
+    const bar = $('meta[name="theme-color"]');            // the app window's title bar takes this colour
+    if (bar) bar.content = getComputedStyle(document.documentElement).getPropertyValue("--c-panel").trim() || bar.content;
+    measureCache.clear(); fitCache.clear(); mixCache.clear();
     for (const n of S.nodes.values()) n.w = 0;
     if (S.ws) rebuildView(false);
     requestDraw();
   }
+  // a colour with transparency, as the canvas wants it; the map asks for the same few on every frame, so they are kept
+  const rgbaCache = new Map();
   function rgba(hex, a) {
-    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
-    if (!m) return hex;
-    const v = parseInt(m[1], 16);
-    return `rgba(${v >> 16 & 255},${v >> 8 & 255},${v & 255},${a})`;
+    let byA = rgbaCache.get(hex);
+    if (!byA) { if (rgbaCache.size > 256) rgbaCache.clear(); rgbaCache.set(hex, byA = new Map()); }
+    let out = byA.get(a);
+    if (out === undefined) {
+      const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+      if (m) { const v = parseInt(m[1], 16); out = `rgba(${v >> 16 & 255},${v >> 8 & 255},${v & 255},${a})`; } else out = hex;
+      if (byA.size < 64) byA.set(a, out);
+    }
+    return out;
   }
   function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function lakeColor(n) {
@@ -123,54 +148,73 @@
     (holdsData(n.type) ? lakeColor(n) : ({DataPipeline: C.run, SemanticModel: C.serve, Report: C.serve}[n.type] || C.ink2));
 
   // ============================================================ workspace and links
-  async function openWorkspace(id, itemId = "", refresh = false) {
-    const out = await openWorkspaceInner(id, itemId, refresh);
-    emit("workspace", id);
-    if (pendingLink && views[pendingLink.view]) { const args = pendingLink; pendingLink = null; showView(args.view, args); }
-    return out;
+  // restore: the map saved with a project (viewState), put back instead of the default arrangement
+  async function openWorkspace(id, itemId = "", refresh = false, restore = null) {
+    const ok = await openWorkspaceInner(id, itemId, refresh, restore);
+    if (ok) emit("workspace", id);
+    if (ok && pendingLink) {                                // a link to a view in this workspace: shown now
+      const args = pendingLink;
+      if (args.ws && args.ws !== S.ws.id) pendingLink = null;
+      else if (views[args.view]) { pendingLink = null; showView(args.view, args); }
+    }
+    return ok;
   }
-  async function openWorkspaceInner(id, itemId = "", refresh = false) {
+  async function openWorkspaceInner(id, itemId = "", refresh = false, restore = null) {
     closePops();
-    const same = S.ws && S.ws.id === id;
-    const keep = same ? new Map([...S.nodes.values()].filter(n => Number.isFinite(n.x)).map(n => [n.id, {x: n.x, y: n.y, fixed: n.fixed}])) : null;
+    const same = !restore && S.ws && S.ws.id === id;
+    const keep = same ? new Map([...S.nodes.values()].filter(n => Number.isFinite(n.x)).map(n => [n.id, {x: n.x, y: n.y}])) : null;
     const keepView = same ? {...S.view} : null;
     const keepSel = same ? S.sel : null;
-    if (!same) showEmpty("loading");
-    setActivity(refresh ? "Reading the workspace again" : "Reading the workspace", true);
+    if (!same && !restore) showEmpty("loading");
+    setActivity(refresh ? "Reading the workspace again" : restore ? "Opening the project" : "Reading the workspace", true);
     try {
       const data = await api(`/api/workspace?id=${encodeURIComponent(id)}${refresh ? "&refresh=1" : ""}`);
       if (!same) { S.queue = []; S.batch = {total: 0, done: 0}; }
       resetModel(same);
+      if (restore) { resetView(); useGroupMode(restore.groupMode); }
+      else if (!same && S.project && S.project.workspace.id !== data.workspace.id) S.project = null;   // another workspace: a new project
       S.ws = data.workspace; S.wsData = data; S.loadedAt = data.loadedAt;
       S.folders = new Map(data.folders.map(f => [f.id, f]));
       S.lakeInfo = data.lakehouses || {};
       for (const it of data.items) S.nodes.set("item:" + it.id, {
         id: "item:" + it.id, kind: "item", type: it.type, label: it.name, itemId: it.id, url: it.url,
-        scannable: it.scannable, folderId: it.folderId, workspaceId: data.workspace.id, x: NaN, y: NaN, vx: 0, vy: 0, w: 0, h: 0});
+        scannable: it.scannable, folderId: it.folderId, workspaceId: data.workspace.id, x: NaN, y: NaN, w: 0, h: 0});
       rebuildGroups();
       if (!same) {
         S.expanded.clear(); S.treeOpen.clear(); S.shown.clear(); S.hidden.clear(); S.contents.clear(); S.colTarget = null;
         for (const n of S.nodes.values()) if (n.kind === "group" && defaultOpen(n)) { S.expanded.add(n.id); S.treeOpen.add(n.id); }
       }
       for (const sc of data.scans || []) applyScan(sc, true);
+      if (restore) {                    // the selection and the columns shown on the map shape the arrangement too
+        restoreView(restore);
+        S.sel = restore.sel && S.nodes.has(restore.sel) ? restore.sel : null;
+        S.multi = new Set(S.sel ? [S.sel] : []);
+        if (restore.colTarget && S.nodes.has(restore.colTarget)) S.colTarget = restore.colTarget;
+        await loadMapColumns().catch(() => { /* shown per table */ });
+      }
       if (keep) for (const [nid, p] of keep) { const n = S.nodes.get(nid); if (n) Object.assign(n, p); }
       placeInitial();
       rebuildView(false);
-      if (!same) { S.alpha = 1; for (let i = 0; i < 280; i++) tick(); S.alpha = 0.05; }
       hideEmpty();
       $("#wsName").textContent = S.ws.name;
-      document.title = `${S.ws.name} | Fabric Explorer`;
-      if (keepView) S.view = keepView; else fit(false);
-      S.sel = keepSel && S.nodes.has(keepSel) ? keepSel : null;
+      const v = restore && restore.view;
+      if (v && [v.x, v.y, v.k].every(Number.isFinite) && v.k > 0) { S.view = {x: v.x, y: v.y, k: v.k}; if (!anyOnScreen()) fit(false); }
+      else if (keepView) S.view = keepView; else fit(false);
+      if (!restore) S.sel = keepSel && S.nodes.has(keepSel) ? keepSel : null;
       computeActive();
       renderAll();
       setActivity("");
       for (const note of data.notes || []) console.info(note);
       if (itemId) reveal("item:" + itemId);
+      if (refresh) dataRev++;
+      if (!S.hello.account) refreshAccount();
+      updateProject();
       refreshLog();
+      return true;
     } catch (err) {
       setActivity("");
       if (same) toast(err.message); else showEmpty("error", err);
+      return false;
     }
   }
   function defaultOpen(g) {
@@ -187,9 +231,34 @@
       const r = await api(`/api/link?text=${encodeURIComponent(t)}`);
       if (r.error) { say(r.error, true); return; }
       say("");
-      if (S.ws && S.ws.id === r.workspaceId) { closePops(); if (r.itemId) reveal("item:" + r.itemId); return; }
-      await openWorkspace(r.workspaceId, r.itemId || "");
+      if (S.ws && S.ws.id === r.workspaceId) { closePops(); hideStart(); if (r.itemId) reveal("item:" + r.itemId); return; }
+      await openOrOffer(r.workspaceId, r.itemId || "", msg, t);
     } catch (err) { say(err.message, true); }
+  }
+  // A workspace that was saved as a project before: ask whether to open the project (instant, as it
+  // was left) or the workspace as a new project. pasted: what to put back in the start page's box.
+  async function openOrOffer(wsId, itemId, msg, pasted = "") {
+    const saved = (await projectsFor(wsId)).filter(p => !p.broken && !!p.demo === !!S.hello.demo);
+    if (!saved.length) {
+      if (!confirmLeave("Open another workspace", wsId)) return;
+      await openWorkspace(wsId, itemId);
+      return;
+    }
+    if (!msg) {                                              // pasted on the page: ask on the start page
+      showStart();
+      if (pasted && $("#emptyLink")) $("#emptyLink").value = pasted;
+      msg = $("#emptyMsg");
+    }
+    msg.classList.remove("bad");
+    msg.innerHTML = `<span class="offer-q">You've saved this workspace as a project before. Open the project as you left it, or the workspace as a new project?</span>
+      <span class="offer">${saved.map(p => `<button class="btn small primary" data-offer="${esc(p.id)}" title="Saved ${esc(fmtWhen(p.savedAt))}">Open ${esc(p.name)}</button>`).join("")}<button class="btn small" data-offer="">New project</button></span>`;
+    msg.onclick = ev => {
+      const b = ev.target.closest("[data-offer]");
+      if (!b) return;
+      msg.onclick = null; msg.textContent = "";
+      if (b.dataset.offer) openProject(b.dataset.offer, itemId, wsId);
+      else if (confirmLeave("Open another workspace", wsId)) openWorkspace(wsId, itemId);
+    };
   }
   async function loadWorkspaces() {
     if (S.wsList) return S.wsList;
@@ -210,11 +279,198 @@
     draw();
   }
 
+  // ============================================================ saved projects
+  // A project keeps a workspace's cache (everything read) on disk, with the map as it was left
+  // (projects.py). VIEW_* are the parts of the map saved with it; SIG_* the ones that count as a
+  // change still to save (not the selection, the open panels or the zoom).
+  const VIEW_SETS = ["shown", "hidden", "expanded", "treeOpen", "contents", "folderMode", "linkedOnly", "treeDD", "ddOpen", "lastDropped"];
+  const VIEW_MAPS = ["folderVis", "colsOnMap", "offsets", "offsets2", "rowOrder", "secOrder", "addedBy", "subState", "modelColsOpen"];
+  const SIG_SETS = ["shown", "hidden", "expanded", "contents", "folderMode", "linkedOnly"];
+  const SIG_MAPS = ["folderVis", "colsOnMap", "offsets", "offsets2", "rowOrder", "secOrder"];
+  let dataRev = 0, savedRev = 0, savedSig = "";          // dataRev counts what was read or forgotten
+  // where things are needn't be saved: the arrangement follows from what's on the map, the configuration
+  // layout, your moves (offsets in layout 1, offsets2 in layout 2) and the chain lined up (focusIds)
+  function viewState() {
+    const v = {version: 1, groupMode: S.groupMode, layout: S.layout, sel: S.sel, pinned: S.pinned, colTarget: S.colTarget, view: {...S.view},
+      focusIds: S.focusIds ? [...S.focusIds] : null};
+    for (const k of VIEW_SETS) v[k] = [...S[k]];
+    for (const k of VIEW_MAPS) v[k] = [...S[k]];
+    return v;
+  }
+  // put a saved map back (after the project's reads are applied)
+  function restoreView(v) {
+    const list = x => Array.isArray(x) ? x : [];
+    for (const k of VIEW_SETS) { S[k].clear(); for (const id of list(v[k])) S[k].add(id); }
+    for (const k of VIEW_MAPS) { S[k].clear(); for (const e of list(v[k])) if (Array.isArray(e) && e.length === 2) S[k].set(e[0], e[1]); }
+    if (v.layout === 1 || v.layout === 2) useLayout(v.layout);            // projects saved before there were two keep the one in use
+    S.pinned = v.pinned && S.nodes.has(v.pinned) ? v.pinned : null;
+    S.focusIds = list(v.focusIds).length > 1 ? new Set(v.focusIds) : null;
+  }
+  // every choice made on the map back to how a workspace opens (before a project's map is put back)
+  function resetView() {
+    for (const k of [...VIEW_SETS, ...VIEW_MAPS]) S[k].clear();
+    S.pinned = null; S.focusMode = null; S.focusAnchor = null; S.focusExtra = new Set(); S.focusOut = new Set();
+    S.focusIds = null; S.lastDropped = new Set(); S.pendingExpand.clear(); S.quietReads.clear();
+    S.colCache.clear(); S.colStale.clear(); S.colTarget = null; S.ddSec.clear(); S.ddSecIds = new Map();
+  }
+  function useGroupMode(mode) {
+    if ((mode !== "type" && mode !== "folder") || mode === S.groupMode) return;
+    S.groupMode = mode; store.set("groupMode", mode);
+    for (const o of document.querySelectorAll("[data-group]")) o.setAttribute("aria-pressed", String(o.dataset.group === mode));
+  }
+  // Configuration layout 1 or 2: the choice, remembered, and the layout button showing it
+  const LAYOUTS = {1: "Configuration layout 1", 2: "Configuration layout 2"};
+  function useLayout(n) {
+    S.layout = n === 2 ? 2 : 1; store.set("configLayout", S.layout);
+    $("#layoutBtn").textContent = LAYOUTS[S.layout];
+    for (const b of document.querySelectorAll("[data-layout]")) {
+      const on = Number(b.dataset.layout) === S.layout;
+      b.setAttribute("aria-checked", String(on)); b.querySelector(".ctx-check").textContent = on ? "\u2713" : "";
+    }
+  }
+  function setLayout(n) {
+    if ((n === 2 ? 2 : 1) === S.layout) return;
+    useLayout(n);
+    if (!S.ws) return;
+    layoutStructured(true);
+    updateProject();
+    setTimeout(() => fit(true), REDUCED ? 0 : 480);                     // after the map has rearranged
+  }
+  // your moves are kept for each layout on its own
+  const moves = () => S.layout === 2 ? S.offsets2 : S.offsets;
+  function viewSig() {
+    const byKey = (a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    const parts = [S.groupMode, S.pinned || "", S.layout];
+    for (const k of SIG_SETS) parts.push([...S[k]].sort());
+    for (const k of SIG_MAPS) parts.push([...S[k]].sort(byKey));
+    return JSON.stringify(parts);
+  }
+  const currentProject = () => S.project && S.ws && S.project.workspace.id === S.ws.id ? S.project : null;
+  // read or changed on the map since the project was saved (or opened); without a project: anything read
+  function unsaved() {
+    if (!S.ws) return false;
+    if (!currentProject()) return S.scans.size > 0;
+    return dataRev !== savedRev || viewSig() !== savedSig;
+  }
+  function markSaved(rev = dataRev, sig = viewSig()) { savedRev = rev; savedSig = sig; updateProject(); }
+  // the Save button, its dot while there are changes to save, and the window's title
+  function updateProject() {
+    const btn = $("#projButton"), cur = currentProject(), dirty = unsaved();
+    btn.disabled = !S.ws;
+    $("#projLabel").textContent = cur ? "Save" : "Save project";
+    $("#projDot").hidden = !dirty;
+    btn.title = !S.ws ? "Open a workspace first" : cur ? `Save ${cur.name} (Ctrl+S): ${dirty ? "it has changes that aren't saved yet" : "everything is saved"}`
+      : "Save what you've read and the map as a project, to open it again next time (Ctrl+S)";
+    const title = S.ws ? `${dirty ? "● " : ""}${cur ? cur.name : S.ws.name} | Fabric Explorer` : "Fabric Explorer";
+    if (document.title !== title) document.title = title;
+  }
+  // before something replaces what is open: true when it may go ahead. wsId: the workspace it opens
+  function confirmLeave(what, wsId = "") {
+    if (!S.ws || !unsaved()) return true;
+    const cur = currentProject();
+    if (!cur && wsId !== S.ws.id) return true;           // what was read stays in memory until the app is closed
+    return window.confirm(cur
+      ? `${cur.name} has changes that aren't saved yet.\n\n${what} anyway? Cancel to go back and save them (Ctrl+S).`
+      : `What you've read in ${S.ws.name} isn't saved as a project.\n\n${what} anyway? Cancel to go back and save it (Ctrl+S).`);
+  }
+  async function projectsFor(wsId) {
+    try { return ((await api("/api/projects")).projects || []).filter(p => p.workspace && p.workspace.id === wsId); }
+    catch { return []; }
+  }
+  async function renderProjects() {
+    const list = $("#projList"), dir = $("#projDirPath");
+    if (!list) return;
+    let r;
+    try { r = await api("/api/projects"); }
+    catch (err) { list.innerHTML = `<li class="proj-none bad">${esc(err.message)}</li>`; return; }
+    if (dir) { dir.textContent = r.dir; dir.title = r.dir; }
+    const cur = currentProject(), all = r.projects || [];
+    if (!all.length) { list.innerHTML = '<li class="proj-none">No saved projects yet. Open a workspace, read what you need, then <b>Save project</b> (Ctrl+S): the next start opens it from here, as you left it.</li>'; return; }
+    list.innerHTML = all.map(p => {
+      const c = p.counts || {}, other = !p.broken && !!p.demo !== !!S.hello.demo, on = !!cur && cur.id === p.id;
+      const meta = p.broken ? "Its project.json can't be read." : other ? (p.demo ? "Saved from the demo: start with --demo to open it." : "A real workspace's: start without --demo to open it.")
+        : [p.workspace.name && p.workspace.name !== p.name ? p.workspace.name : "", Number.isFinite(c.items) ? `${c.read || 0} of ${c.items} items read` : "", p.savedAt ? `saved ${fmtWhen(p.savedAt)}` : ""].filter(Boolean).join(" · ");
+      return `<li><button class="proj-row${on ? " on" : ""}" data-proj="${esc(p.id)}" data-pws="${esc(p.workspace.id)}"${p.broken || other ? " disabled" : ""} title="${esc(p.broken || other ? meta : `Open ${p.name}`)}">
+        <span class="pr-name">${esc(p.name)}${p.demo ? ' <span class="u">demo</span>' : ""}${on ? " <small>open now</small>" : ""}</span><span class="pr-meta">${esc(meta)}</span></button></li>`;
+    }).join("");
+  }
+  async function openProject(id, itemId = "", wsId = "") {
+    const cur = currentProject();
+    if (cur && cur.id === id && !unsaved()) { closePops(); hideStart(); if (itemId) reveal("item:" + itemId); return; }
+    if (!confirmLeave(`Open ${id}`, wsId || (cur && cur.id === id ? S.ws.id : ""))) return;
+    closePops();
+    showEmpty("loading", null, "Opening the project", "Putting back what was read and the map as it was left. Nothing is read from Fabric for it.");
+    let r;
+    try { r = await api("/api/projects/open", {id}); }
+    catch (err) { showEmpty("error", err, "That project couldn't be opened"); return; }
+    const before = S.project;
+    S.project = r.project;
+    if (await openWorkspace(r.workspaceId, itemId, false, r.view || {})) { markSaved(); toast(`Opened ${r.project.name}, as saved ${fmtWhen(r.project.savedAt)}.`); }
+    else S.project = before;
+  }
+  async function saveProject(name, replace = false) {
+    if (!S.ws) return false;
+    const nm = String(name ?? "").trim(), pop = !$("#projPop").hidden, msg = $("#projMsg");
+    const say = (m, bad) => { if (pop) { msg.textContent = m; msg.classList.toggle("bad", !!bad); } else if (m) toast(m); };
+    if (!nm) { say("Give the project a name.", true); return false; }
+    const cur = currentProject(), rev = dataRev, sig = viewSig();
+    say("Saving…"); setActivity("Saving the project", true);
+    let r;
+    try { r = await api("/api/projects/save", {name: nm, workspaceId: S.ws.id, view: viewState(), replace, current: cur ? cur.id : ""}); }
+    catch (err) { setActivity(""); say(err.message, true); return false; }
+    setActivity("");
+    if (r.exists) {
+      const o = r.project, other = o.workspace.id !== S.ws.id ? `, of the workspace ${o.workspace.name || o.workspace.id}` : "";
+      if (!window.confirm(`There's already a project called ${o.name}${other}, saved ${fmtWhen(o.savedAt)}.\n\nReplace it with this one?`)) { say("Not saved. Choose another name, or save again and replace it.", true); return false; }
+      return saveProject(nm, true);
+    }
+    S.project = r.project;
+    markSaved(rev, sig);
+    closePops();
+    toast(`Saved ${r.project.name}.`);
+    return true;
+  }
+  function openProjPop() {
+    if (!S.ws || !togglePop("#projButton", "#projPop")) return;
+    const cur = currentProject(), input = $("#projName");
+    $("#projHead").innerHTML = cur
+      ? `<b>${esc(cur.name)}</b>, saved ${esc(fmtWhen(cur.savedAt))}. ${unsaved() ? "It has changes that aren't saved yet." : "Everything is saved."}`
+      : `Not saved yet. A project keeps everything read from <b>${esc(S.ws.name)}</b> and the map as it is, so the next start can open it without reading it again.`;
+    input.value = cur ? cur.name : S.ws.name;
+    $("#projMsg").textContent = ""; $("#projMsg").classList.remove("bad");
+    setTimeout(() => { input.focus(); input.select(); }, 20);
+  }
+  function showStart() { closePops(); showEmpty("start"); }
+  // back from the start page to the map behind it
+  function hideStart() { if (S.ws && !$("#empty").hidden && $("#empty").dataset.mode !== "loading") { hideEmpty(); renderTitle(); } }
+  async function showProjectsFolder() { try { await api("/api/projects/folder", {}); } catch (err) { toast(err.message); } }
+  // the columns shown on the map with a project come from its cache, not from Fabric
+  function loadMapColumns() {
+    const need = [...S.colsOnMap.keys()].map(id => S.nodes.get(id)).filter(n => n && n.kind === "table" && colKey(n) && !S.colCache.has(colKey(n)));
+    return need.length ? loadColumnsMany(need) : Promise.resolve();
+  }
+  function showAccount() { $("#account").textContent = S.hello.account ? (S.hello.demo ? S.hello.account : `Signed in as ${S.hello.account}`) : ""; }
+  // the account is known after the first sign-in, which happens when something is first read
+  async function refreshAccount() {
+    try { const h = await api("/api/hello"); S.hello.account = h.account; S.hello.signedIn = h.signedIn; showAccount(); } catch { /* shown where it matters */ }
+  }
+  function fmtWhen(iso) {
+    const d = new Date(iso);
+    if (!iso || isNaN(d)) return "";
+    if (d.toDateString() === new Date().toDateString()) return `today ${d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}`;
+    return d.toLocaleString([], {day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"});
+  }
+  // in the app's own window, links open in your normal browser, where you're signed in to Fabric
+  function openExternal(url) {
+    if (!S.hello.desktop) { window.open(url, "_blank", "noopener"); return; }
+    api("/api/open", {url}).catch(err => toast(err.message));
+  }
+
   // ============================================================ model
   function resetModel(keepScans) {
     const scans = keepScans ? [...S.scans.values()] : [];
     S.nodes.clear(); S.edges.clear(); S.scans.clear();
-    if (!keepScans) { S.busy.clear(); S.sel = null; S.selEdge = null; S.active = null; S.hover = null; S.multi = new Set(); S.offsets = new Map(); }
+    if (!keepScans) { S.busy.clear(); S.sel = null; S.selEdge = null; S.active = null; S.hover = null; S.multi = new Set(); S.offsets = new Map(); S.offsets2 = new Map(); }
     return scans;
   }
   function folderPath(fid) {
@@ -236,7 +492,7 @@
     for (const [gid, g] of groups) {
       const label = S.groupMode === "folder" ? (g.key === "root" ? "Not in a folder" : folderPath(g.key)) : typeName(g.key, true);
       const order = S.groupMode === "folder" ? (g.key === "root" ? 999 : 0) : typeOrder(g.key);
-      S.nodes.set(gid, {id: gid, kind: "group", key: g.key, label, members: g.members, order, x: NaN, y: NaN, vx: 0, vy: 0, w: 0, h: 0});
+      S.nodes.set(gid, {id: gid, kind: "group", key: g.key, label, members: g.members, order, x: NaN, y: NaN, w: 0, h: 0});
     }
   }
   function applyScan(res, quiet) {
@@ -246,7 +502,7 @@
     const anchor = "item:" + itemId, added = [];
     for (const nd of res.nodes || []) {
       let n = S.nodes.get(nd.id);
-      if (!n) { n = {...nd, x: NaN, y: NaN, vx: 0, vy: 0, w: 0, h: 0, anchor}; S.nodes.set(nd.id, n); }
+      if (!n) { n = {...nd, x: NaN, y: NaN, w: 0, h: 0, anchor}; S.nodes.set(nd.id, n); }
       else {
         for (const [k, v] of Object.entries(nd)) {
           if (v === "" || v === null || v === undefined) continue;
@@ -277,6 +533,7 @@
     try { await api("/api/unload", {workspaceId: S.ws.id, itemIds: ids}); }
     catch (err) { toast(err.message); return; }
     forgetLocally(ids, false);
+    dataRev++;
     rebuildView(); renderAll(); renderColumns(); refreshLog();
     toast(`Unloaded ${ids.length} item${ids.length === 1 ? "" : "s"}: back to not read.`);
   }
@@ -333,14 +590,38 @@
     if (S.hidden.has(n.id)) return false;
     return S.shown.has(n.id) || (S.expanded.has(n.group) && (n.type !== "SQLEndpoint" || S.groupMode === "folder"));
   }
+  // What a link to a node is drawn to: the node itself, else a dataset's folder (collapsed on the map),
+  // else its lakehouse. A folder taken off the map (Folders on) takes its datasets' links with it.
+  function standInOf(id, vis) {
+    if (vis.has(id)) return id;
+    const n = S.nodes.get(id);
+    if (!n || !isTable(n) || !n.parent) return null;
+    const f = folderId(n.parent, secKeyOf(n));
+    if (vis.has(f)) return f;
+    if (S.folderMode.has(n.parent) && S.folderVis.get(f) === false) return null;
+    return vis.has(n.parent) ? n.parent : null;
+  }
   // On the map: ticked items; tables and folders linked to something on the map (or shown as a
   // lakehouse's contents); items elsewhere only while something on the map links to them. So taking
-  // a notebook off the map also takes away the tables only it touches.
+  // a notebook off the map also takes away the tables only it touches, and taking a folder off the map
+  // takes away what is there only through its datasets (tiedAway). Focus mode shows exactly what is focused.
+  let AWAY = new Set();                         // left off the map only because of folders taken off it
   function computeVisible() {
+    AWAY = new Set();
+    let vis = visibleWithout(AWAY);
+    for (let round = 0; round < 12 && !S.focusMode; round++) {       // what leaves can take more with it
+      const more = tiedAway(vis, AWAY);
+      if (!more.size) break;
+      for (const id of more) AWAY.add(id);
+      vis = visibleWithout(AWAY);
+    }
+    return vis;
+  }
+  function visibleWithout(gone) {
     const vis = new Set();
     for (const n of S.nodes.values()) {
       if (n.kind === "group") { if (S.opts.structure) vis.add(n.id); }
-      else if (n.kind === "item" && !n.external && itemOnMap(n)) vis.add(n.id);
+      else if (n.kind === "item" && !n.external && itemOnMap(n) && !gone.has(n.id)) vis.add(n.id);
     }
     const touches = new Map();
     const touch = (a, b) => { let l = touches.get(a); if (!l) touches.set(a, l = []); l.push(b); };
@@ -357,7 +638,7 @@
     }
     const candParents = new Set([...cand].map(id => S.nodes.get(id).parent));
     for (const n of S.nodes.values()) {
-      if (vis.has(n.id) || n.kind === "group" || n.kind === "schema" || isTable(n) || S.hidden.has(n.id)) continue;
+      if (vis.has(n.id) || n.kind === "group" || n.kind === "schema" || isTable(n) || S.hidden.has(n.id) || gone.has(n.id)) continue;
       if (n.kind === "item" && !n.external) continue;
       if (candParents.has(n.id) || (touches.get(n.id) || []).some(o => vis.has(o) || cand.has(o))) vis.add(n.id);
     }
@@ -376,7 +657,7 @@
         const fid = folderId(lid, k), shown = list.filter(t => vis.has(t.id));
         if (!(S.folderVis.has(fid) ? S.folderVis.get(fid) : shown.length > 0)) continue;
         if (!S.nodes.has(fid)) S.nodes.set(fid, {id: fid, kind: "schema", type: "Folder", sec: k, label: k === "files" ? "Files" : k.slice(2),
-          parent: lid, x: NaN, y: NaN, vx: 0, vy: 0, w: 0, h: 0});
+          parent: lid, x: NaN, y: NaN, w: 0, h: 0});
         vis.add(fid);
         for (const t of shown) t.schemaNode = fid;
         counts.set(fid, shown.length);
@@ -394,13 +675,7 @@
     // Lakehouses showing their linked tables only: a dataset stays when it has a line to something else
     // on the map (a notebook, pipeline, model, another lakehouse's table, or what stands in for it).
     if (S.linkedOnly.size) {
-      const standIn = id => {
-        if (vis.has(id)) return id;
-        const m = S.nodes.get(id);
-        if (!m || !isTable(m) || !m.parent) return null;
-        const f = folderId(m.parent, secKeyOf(m));
-        return vis.has(f) ? f : vis.has(m.parent) ? m.parent : null;
-      };
+      const standIn = id => standInOf(id, vis);
       const linked = new Set();
       for (const e of S.edges.values()) for (const [a, b] of [[e.source, e.target], [e.target, e.source]]) {
         const t = S.nodes.get(a);
@@ -415,18 +690,60 @@
     }
     return vis;
   }
+  // A dataset off the map in a folder taken off the map has nothing standing in for it (standInOf), so its
+  // links aren't drawn. What is on the map only through such datasets leaves it too: an item (or a node
+  // outside Fabric) linked to them that isn't kept, i.e. tied to a dataset, folder, lakehouse or warehouse
+  // on the map, directly or through items that are. Being run or refreshed by a kept item doesn't keep it
+  // (what runs it stays with it, not the other way round); settings lines don't count. What is reached from
+  // the ones that go, through others not kept, goes as well, unless a kept item runs or refreshes it or one
+  // linked to it. gone: what went in earlier rounds.
+  function tiedAway(vis, gone) {
+    const out = new Set(), away = new Set();
+    for (const n of S.nodes.values()) if (isTable(n) && vis.has(n.parent) && !standInOf(n.id, vis)) away.add(n.id);
+    if (!away.size && !gone.size) return out;
+    const holders = new Set();
+    for (const n of S.nodes.values()) if (isTable(n) && n.parent) holders.add(n.parent);
+    const movable = id => {
+      const n = S.nodes.get(id);
+      return !!n && vis.has(id) && !holders.has(id) && (n.kind === "external" || ((n.kind === "item" || n.kind === "missing") && !holdsData(n.type)));
+    };
+    const adj = new Map();
+    for (const e of S.edges.values()) {
+      if (!EDGE[e.kind] || EDGE[e.kind].settings) continue;
+      for (const id of [e.source, e.target]) { let l = adj.get(id); if (!l) adj.set(id, l = []); l.push(e); }
+    }
+    const other = (e, id) => e.source === id ? e.target : e.source;
+    const carries = (e, from) => !((e.kind === "run" || e.kind === "refresh") && e.source === from);
+    const kept = new Set(), stack = [];
+    for (const [id, list] of adj) {
+      if (movable(id) && list.some(e => { const o = other(e, id); return !movable(o) && !away.has(o) && standInOf(o, vis) && carries(e, o); })) { kept.add(id); stack.push(id); }
+    }
+    while (stack.length) {
+      const id = stack.pop();
+      for (const e of adj.get(id)) { const o = other(e, id); if (!kept.has(o) && movable(o) && carries(e, id)) { kept.add(o); stack.push(o); } }
+    }
+    const loose = id => movable(id) && !kept.has(id);
+    for (const [id, list] of adj) if (loose(id) && list.some(e => away.has(other(e, id)))) out.add(id);
+    const reached = new Set();
+    const reach = from => { for (const e of adj.get(from) || []) { const o = other(e, from); if (loose(o) && !out.has(o) && !reached.has(o)) { reached.add(o); stack.push(o); } } };
+    for (const id of [...out, ...gone]) reach(id);
+    while (stack.length) reach(stack.pop());
+    const stays = id => !out.has(id) && !reached.has(id) && !gone.has(id) && !away.has(id) && !!standInOf(id, vis);
+    const held = new Set();
+    for (const id of reached) if (adj.get(id).some(e => stays(other(e, id)))) { held.add(id); stack.push(id); }
+    while (stack.length) {
+      const id = stack.pop();
+      for (const e of adj.get(id)) { const o = other(e, id); if (reached.has(o) && !held.has(o)) { held.add(o); stack.push(o); } }
+    }
+    for (const id of reached) if (!held.has(id)) out.add(id);
+    return out;
+  }
   function rebuildView(heat = true) {
     const linked = new Set();
     for (const e of S.edges.values()) { linked.add(e.source); linked.add(e.target); }
     for (const id of [...linked]) { const n = S.nodes.get(id); if (n && n.parent) linked.add(n.parent); }
     const vis = computeVisible();
-    const disp = id => {
-      if (vis.has(id)) return id;
-      const n = S.nodes.get(id);
-      if (!n || (n.kind !== "table" && n.kind !== "file") || !n.parent) return null;
-      const f = folderId(n.parent, secKeyOf(n));            // a collapsed folder on the map stands for its datasets
-      return vis.has(f) ? f : vis.has(n.parent) ? n.parent : null;
-    };
+    const disp = id => standInOf(id, vis);
     const agg = new Map();
     for (const e of S.edges.values()) {
       const st = EDGE[e.kind];
@@ -447,19 +764,29 @@
       if (n.kind === "schema") agg.set(`structure|${n.parent}|${id}`, {id: `structure|${n.parent}|${id}`, kind: "structure", source: n.parent, target: id, members: []});
       else if (isTable(n) && n.schemaNode && vis.has(n.schemaNode)) agg.set(`structure|${n.schemaNode}|${id}`, {id: `structure|${n.schemaNode}|${id}`, kind: "structure", source: n.schemaNode, target: id, members: []});
     }
-    // the dotted line to a default lakehouse (or warehouse) says nothing more once the item reads or writes there
+    // a grey dotted line (default lakehouse, attached, environment) says nothing more once the item reads or
+    // writes there, or links to it otherwise: also when that link isn't drawn (its folder is off the map)
     const ownerOf = id => { let n = S.nodes.get(id); while (n && n.kind !== "item" && n.parent) n = S.nodes.get(n.parent); return n ? n.id : id; };
     const tied = new Set();
-    for (const e of agg.values()) {
-      if (e.kind === "structure" || e.kind === "default_lakehouse") continue;
+    for (const e of S.edges.values()) {
+      if (!EDGE[e.kind] || EDGE[e.kind].settings) continue;
       tied.add(`${e.source}\u0000${ownerOf(e.target)}`); tied.add(`${e.target}\u0000${ownerOf(e.source)}`);
     }
-    for (const [k, e] of agg) if (e.kind === "default_lakehouse" && tied.has(`${e.source}\u0000${e.target}`)) agg.delete(k);
-    // nor any grey dotted line (default lakehouse, attached, environment) on a node with lines both in and out
+    for (const [k, e] of agg) if (EDGE[e.kind] && EDGE[e.kind].settings && tied.has(`${e.source}\u0000${e.target}`)) agg.delete(k);
+    // nor any grey dotted line (default lakehouse, attached, environment) on a node with lines both in and out;
+    // a link into a folder taken off the map still counts here as the line to its lakehouse it was (also from
+    // what left the map with it), so taking folders off the map doesn't bring dotted lines back
     const ins = new Set(), outs = new Set();
     for (const e of agg.values()) {
       if (e.kind === "structure" || !EDGE[e.kind] || EDGE[e.kind].settings) continue;
       outs.add(e.source); ins.add(e.target);
+    }
+    const offTo = id => { const n = S.nodes.get(id); return isTable(n) && vis.has(n.parent) && !standInOf(id, vis) ? n.parent : null; };
+    const was = id => offTo(id) || standInOf(id, vis) || (AWAY.has(id) ? id : null);
+    for (const e of S.edges.values()) {
+      if (!EDGE[e.kind] || EDGE[e.kind].settings || (!offTo(e.source) && !offTo(e.target))) continue;
+      const a = was(e.source), b = was(e.target);
+      if (a && b && a !== b) { outs.add(a); ins.add(b); }
     }
     const busy = id => ins.has(id) && outs.has(id);
     for (const [k, e] of agg) if (EDGE[e.kind] && EDGE[e.kind].settings && (busy(e.source) || busy(e.target))) agg.delete(k);
@@ -468,83 +795,17 @@
     const edges = [...agg.values()];
     const out = new Map(), inn = new Map(), adj = new Map();
     const push = (m, k, e) => { let l = m.get(k); if (!l) m.set(k, l = []); l.push(e); };
-    const pairs = new Map();
-    for (const e of edges) {
-      push(out, e.source, e); push(inn, e.target, e); push(adj, e.source, e); push(adj, e.target, e);
-      if (e.kind === "structure") { e.curve = 0; continue; }
-      const pk = e.source < e.target ? e.source + "|" + e.target : e.target + "|" + e.source;
-      push(pairs, pk, e);
-    }
-    for (const list of pairs.values()) list.forEach((e, i) => {
-      const flip = e.source > e.target ? -1 : 1;
-      e.curve = list.length > 1 ? (i - (list.length - 1) / 2) * 28 * flip : 0;
-    });
+    for (const e of edges) { push(out, e.source, e); push(inn, e.target, e); push(adj, e.source, e); push(adj, e.target, e); }
     for (const n of nodes) { n.dataLinked = linked.has(n.id); if (!n.w || (n.kind === "table" && (n._cols || S.colsOnMap.has(n.id)))) size(n); }
-    rankNodes(nodes, edges);
     V = {nodes, edges, vis, out, inn, adj};
     for (const n of nodes) if (!Number.isFinite(n.x)) placeNew(n);
     if (S.sel && !vis.has(S.sel) && S.nodes.get(S.sel)?.kind !== "group") { /* keep the selection in the panel */ }
     computeActive();
-    if (S.layout === "struct") {
-      if (S.active && S.active.size > 1) { S.focusIds = new Set(S.active); S.focusSig = [...S.active].sort().join("|"); }
-      layoutStructured(heat, S.sel);
-    }
-    else if (heat) reheat(0.45);
+    if (S.active && S.active.size > 1) S.focusIds = new Set(S.active);
+    layoutStructured(heat, S.sel);
   }
 
-  // ============================================================ layout
-  // Data-flow columns: longest path from the sources, so every link points left to right where it can.
-  // Cycles (a notebook reading and writing the same table) are broken where they are found.
-  let COLX = [], GAP = 84;
-  function rankNodes(nodes, edges) {
-    for (const n of nodes) n.rank = undefined;
-    // shortcuts aren't processing steps: a shortcut stays with its own lakehouse
-    const flow = edges.filter(e => EDGE[e.kind] && EDGE[e.kind].flow && e.kind !== "shortcut");
-    const indeg = new Map(), outs = new Map(), ids = new Set();
-    for (const e of flow) {
-      ids.add(e.source); ids.add(e.target);
-      indeg.set(e.target, (indeg.get(e.target) || 0) + 1);
-      let l = outs.get(e.source); if (!l) outs.set(e.source, l = []); l.push(e.target);
-    }
-    const rank = new Map(), left = new Set(ids), queue = [];
-    for (const id of ids) { rank.set(id, 0); if (!indeg.get(id)) queue.push(id); }
-    while (left.size) {
-      if (!queue.length) {                       // a cycle: release the node with the fewest open inputs
-        let best = null;
-        for (const id of left) if (best === null || (indeg.get(id) || 0) < (indeg.get(best) || 0)) best = id;
-        queue.push(best);
-      }
-      const u = queue.shift();
-      if (!left.has(u)) continue;
-      left.delete(u);
-      const r = rank.get(u) || 0;
-      for (const v of outs.get(u) || []) {
-        if (!left.has(v)) continue;
-        rank.set(v, Math.max(rank.get(v) || 0, r + 1));
-        indeg.set(v, (indeg.get(v) || 1) - 1);
-        if (!indeg.get(v)) queue.push(v);
-      }
-    }
-    let max = 0;
-    for (const n of nodes) if (rank.has(n.id)) { n.rank = rank.get(n.id); max = Math.max(max, n.rank); }
-    for (const n of nodes) {                     // a lakehouse sits among its tables
-      if (n.rank !== undefined) continue;
-      const kids = nodes.filter(m => m.parent === n.id && m.rank !== undefined);
-      if (kids.length) n.rank = kids.reduce((t, m) => t + m.rank, 0) / kids.length;
-    }
-    // each column as wide as its widest item, centred around x = 0
-    const widths = new Array(max + 1).fill(110);
-    for (const n of nodes) if (Number.isInteger(n.rank)) widths[n.rank] = Math.max(widths[n.rank], n.w || 0);
-    let x = 0;
-    COLX = widths.map(w => { const c = x + w / 2; x += w + GAP; return c; });
-    const mid = (x - GAP) / 2;
-    COLX = COLX.map(c => c - mid);
-  }
-  function colX(rank) {
-    if (!COLX.length) return 0;
-    const lo = Math.max(0, Math.floor(rank)), hi = Math.min(COLX.length - 1, Math.ceil(rank));
-    return lo === hi ? COLX[lo] : COLX[lo] + (COLX[hi] - COLX[lo]) * (rank - lo);
-  }
+  // ============================================================ first places (before the arrangement)
   function placeInitial() {
     const groups = [...S.nodes.values()].filter(n => n.kind === "group").sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
     const R = 220 + groups.length * 40;
@@ -569,227 +830,507 @@
     const ang = Math.random() * Math.PI * 2, r = 70 + Math.random() * 90;
     if (a && Number.isFinite(a.x)) { n.x = a.x + Math.cos(ang) * r; n.y = a.y + Math.sin(ang) * r; }
     else { n.x = (Math.random() - 0.5) * 400; n.y = (Math.random() - 0.5) * 300; }
-    n.vx = n.vy = 0;
   }
-  function spring(a, b, L, k) {
-    let dx = b.x - a.x, dy = b.y - a.y;
-    const l = Math.hypot(dx, dy) || 1, f = (l - L) / l * k;
-    dx *= f; dy *= f;
-    b.vx -= dx * 0.5; b.vy -= dy * 0.5; a.vx += dx * 0.5; a.vy += dy * 0.5;
-  }
-  // pull two nodes to the same height only (columns decide x)
-  function level(a, b, k) { const d = (b.y - a.y) * k; a.vy += d * 0.5; b.vy -= d * 0.5; }
-  function tick() {
-    const nodes = V.nodes, a = S.alpha, cols = S.opts.flow;
-    if (!nodes.length || S.layout === "struct") { S.alpha = 0; return; }
-    for (const e of V.edges) {
-      const s = S.nodes.get(e.source), t = S.nodes.get(e.target);
-      if (e.kind === "structure") {
-        const fold = s.kind === "schema" || t.kind === "schema";          // folders stay close to their lakehouse and tables
-        spring(s, t, (fold ? 30 : 90) + (s.w + t.w) / 4, (fold ? 0.35 : 0.12) * a);
-      }
-      else if (EDGE[e.kind].settings) continue;
-      else if (cols && s.rank !== undefined && t.rank !== undefined) level(s, t, 0.05 * a);
-      else if (e.kind === "references") spring(s, t, 160 + (s.w + t.w) / 4, 0.05 * a);
-      else spring(s, t, 110 + (s.w + t.w) / 3, 0.18 * a);
-    }
-    for (const n of nodes) if ((n.kind === "table" || n.kind === "file") && V.vis.has(n.parent) && !(n.schemaNode && V.vis.has(n.schemaNode))) {
-      const p = S.nodes.get(n.parent);
-      if (cols && n.rank !== undefined) level(p, n, 0.12 * a);
-      else spring(p, n, 50 + (p.w + n.w) / 4, 0.35 * a);
-    }
-    let top = Infinity, ranked = 0;
-    if (S.opts.flow) for (const n of nodes) {
-      if (n.rank === undefined) continue;
-      ranked++; top = Math.min(top, n.y - n.h / 2);
-      n.vx += (colX(n.rank) - n.x) * 0.16 * a;
-    }
-    if (ranked) for (const n of nodes) {          // groups and items not linked yet wait in a band above
-      if (!(n.kind === "group" || (n.kind === "item" && !n.dataLinked))) continue;
-      const want = top - 170;
-      if (n.y > want) n.vy += (want - n.y) * 0.08 * a;
-    }
-    // repulsion, bucketed
-    const cell = 320, grid = new Map();
-    for (const n of nodes) { const k = `${Math.floor(n.x / cell)},${Math.floor(n.y / cell)}`; let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(n); }
-    for (const n of nodes) {
-      const cx = Math.floor(n.x / cell), cy = Math.floor(n.y / cell);
-      const mn = n.kind === "group" ? 1.6 : (n.kind === "table" || n.kind === "file") ? 0.55 : 1;
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-        const l = grid.get(`${cx + i},${cy + j}`);
-        if (!l) continue;
-        for (const m of l) {
-          if (m === n) continue;
-          let dx = n.x - m.x, dy = n.y - m.y, d2 = dx * dx + dy * dy;
-          if (d2 > cell * cell) continue;
-          if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
-          const mm = m.kind === "group" ? 1.6 : (m.kind === "table" || m.kind === "file") ? 0.55 : 1;
-          const f = 1100 * a * mn * mm / d2;
-          n.vx += dx * f * 0.5; n.vy += dy * f * 0.5;
-        }
-      }
-    }
-    for (const n of nodes) { const g = (n.kind === "group" ? 0.012 : 0.006) * a; if (n.rank === undefined || !S.opts.flow) n.vx -= n.x * g; n.vy -= n.y * g * 1.6; }
-    for (const n of nodes) {
-      if (n.fixed) { n.vx = n.vy = 0; continue; }
-      n.vx *= 0.6; n.vy *= 0.6;
-      n.x += clamp(n.vx, -60, 60); n.y += clamp(n.vy, -60, 60);
-    }
-    collide(nodes);
-    S.alpha *= 0.986;
-  }
-  function collide(nodes) {
-    const cell = 260, grid = new Map(), pad = 14;
-    for (const n of nodes) { const k = `${Math.floor(n.x / cell)},${Math.floor(n.y / cell)}`; let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(n); }
-    for (const n of nodes) {
-      const cx = Math.floor(n.x / cell), cy = Math.floor(n.y / cell);
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-        const l = grid.get(`${cx + i},${cy + j}`);
-        if (!l) continue;
-        for (const m of l) {
-          if (m === n || m.id < n.id) continue;
-          const ox = (n.w + m.w) / 2 + pad - Math.abs(n.x - m.x), oy = (n.h + m.h) / 2 + pad - Math.abs(n.y - m.y);
-          if (ox <= 0 || oy <= 0) continue;
-          const wn = n.fixed ? 0 : m.fixed ? 1 : 0.5, wm = 1 - wn;
-          if (ox < oy * 2.2) { const s = (n.x < m.x ? -1 : 1) * ox; n.x += s * wn; m.x -= s * wm; }
-          else { const s = (n.y < m.y ? -1 : 1) * oy; n.y += s * wn; m.y -= s * wm; }
-        }
-      }
-    }
-  }
-  function reheat(a) { if (S.layout === "struct") { requestDraw(); return; } S.alpha = Math.max(S.alpha, a); requestDraw(); }
 
-  // ============================================================ structured view
-  // Lakehouses (and other data stores) become columns: the store at the top, then its schemas (or
-  // Tables) and Files, with their tables and folders listed underneath in name order. Columns follow
-  // the data flow. Notebooks and the other items that move data sit in the gaps between the stores
-  // they read and write, ordered by the height of what they connect to, so links cross as little as
-  // possible. Items without links wait above, grouped like the left panel.
+  // ============================================================ the arrangement: the data flow, left to right
+  // Everything linked is laid out in columns that follow the data flow: what comes first (sources,
+  // raw files, reference data), what reads it, what that writes, and on to the semantic models and
+  // reports, so every link points right (a notebook that reads and writes the same table is the one
+  // exception: that link points back). Orchestrators sit before what they run. A lakehouse is a
+  // column of its folders and datasets. Configuration layout 1: when its datasets come in at different
+  // stages of the flow (raw files and the tables made from them, a schema per stage) it has a column at
+  // each stage, each with its name on top. Configuration layout 2: a lakehouse stays one column (its
+  // datasets count as the lakehouse), lakehouses only read from start on the left, a lakehouse comes after
+  // the ones that feed it, and where lakehouses feed each other in a loop the one with more outputs than
+  // inputs comes first; the datasets in each folder are ordered by where their links go. Within a column,
+  // items are ordered so links cross as little as possible and placed level with what they link to; a
+  // link that passes columns runs through a gap left for it in each, so it never crosses an item. Items
+  // without links wait above, grouped like the left panel.
   let LANES = [], BOXSET = null, LINKED = new Set();   // LINKED: datasets kept by "Linked tables only"
+  let ROUTES = new Map();             // a link passing columns: where it runs through them, [x, y, x, y, ...]
+  let ROUTE_GEN = 0;                  // goes up whenever ROUTES changes (the links' shapes are kept until then)
   const STORE_TYPES = new Set(["Lakehouse", "Warehouse", "SQLEndpoint", "MirroredDatabase", "KQLDatabase", "SQLDatabase"]);
+  const GHOST_H = 32;                 // a lakehouse's later columns: room for its name on top
+  const BEND = 8;                     // the slot a passing link takes in a column
+  const MARGIN = {seg: 22, node: 9, bend: 3};    // half the space between two things in a column
+  const medal = n => { const t = String(n.label).toLowerCase(); return t.includes("bronze") ? 0 : t.includes("silver") ? 1 : t.includes("gold") ? 2 : 3; };
+  // Eades, Lin and Smyth's order for a graph with loops: what only feeds the rest goes first, what is only
+  // fed goes last, and otherwise the one whose outputs outweigh its inputs the most (w: how much a link
+  // weighs). Links that point back in this order are where the loops are broken: as few and as light as it finds.
+  function flowOrder(ids, out, inn, w, prefer) {
+    const rest = new Set(ids), first = [], last = [];
+    const deg = new Map(ids.map(id => [id, {i: 0, o: 0, sum: 0}]));        // sum: outputs minus inputs
+    for (const a of ids) for (const b of out.get(a) || []) {
+      if (!rest.has(b)) continue;
+      const x = w(a, b), da = deg.get(a), db = deg.get(b);
+      da.o++; da.sum += x; db.i++; db.sum -= x;
+    }
+    const take = id => {
+      rest.delete(id);
+      for (const b of out.get(id) || []) if (rest.has(b)) { const d = deg.get(b); d.i--; d.sum += w(id, b); }
+      for (const a of inn.get(id) || []) if (rest.has(a)) { const d = deg.get(a); d.o--; d.sum -= w(a, id); }
+    };
+    while (rest.size) {
+      for (let found = true; found;) {
+        found = false;
+        for (const id of [...rest]) if (rest.has(id) && !deg.get(id).o) { last.push(id); take(id); found = true; }
+        for (const id of [...rest]) if (rest.has(id) && !deg.get(id).i) { first.push(id); take(id); found = true; }
+      }
+      if (!rest.size) break;
+      let best = null;
+      for (const id of rest) {
+        const d = deg.get(id).sum, b = best === null ? -Infinity : deg.get(best).sum;
+        if (d > b || (d === b && prefer(id, best) < 0)) best = id;
+      }
+      first.push(best); take(best);
+    }
+    return [...first, ...last.reverse()];
+  }
   function layoutStructured(animate = true, anchor = null) {
     const LIT = S.focusIds && S.focusIds.size > 1 ? S.focusIds : null;   // the chain to line up, if any
-    const nodes = V.nodes, vis = V.vis, target = new Map(), adj = new Map();
-    const link = (a, b, e) => { let l = adj.get(a); if (!l) adj.set(a, l = []); l.push({o: b, e}); };
-    for (const e of V.edges) if (e.kind !== "structure" && EDGE[e.kind] && !EDGE[e.kind].settings) { link(e.source, e.target, e); link(e.target, e.source, e); }
-    const rowsOf = new Map();
-    for (const n of nodes) if (isTable(n) && vis.has(n.parent)) { let l = rowsOf.get(n.parent); if (!l) rowsOf.set(n.parent, l = []); l.push(n); }
-    const withFolders = new Set(nodes.filter(f => f.kind === "schema").map(f => f.parent));
-    const isStore = n => rowsOf.has(n.id) || withFolders.has(n.id) || ((n.kind === "external" || n.kind === "missing") && adj.has(n.id)) ||
-      (n.kind === "item" && STORE_TYPES.has(n.type) && adj.has(n.id));
+    const lit = id => !!LIT && LIT.has(id);
+    const nodes = V.nodes, vis = V.vis, target = new Map(), N = id => S.nodes.get(id);
+    const push = (m, k, v) => { let l = m.get(k); if (!l) m.set(k, l = []); l.push(v); };
+    const byName = (a, b) => numOrder(String(N(a).label), String(N(b).label)) || (a < b ? -1 : a > b ? 1 : 0);
+    // the links that place things (a lakehouse's own structure and the settings lines don't)
+    const links = V.edges.filter(e => e.kind !== "structure" && EDGE[e.kind] && !EDGE[e.kind].settings && e.source !== e.target);
+    const linked = new Set();
+    for (const e of links) { linked.add(e.source); linked.add(e.target); }
+    // data stores (lakehouses, warehouses, sources outside Fabric) and what they hold
+    const rowsOf = new Map(), foldersOf = new Map(), storeOfMember = new Map();
+    for (const n of nodes) if (isTable(n) && vis.has(n.parent)) push(rowsOf, n.parent, n);
+    for (const n of nodes) if (n.kind === "schema" && vis.has(n.parent)) push(foldersOf, n.parent, n);
+    const isStore = n => rowsOf.has(n.id) || foldersOf.has(n.id) || ((n.kind === "external" || n.kind === "missing") && linked.has(n.id)) ||
+      (n.kind === "item" && STORE_TYPES.has(n.type) && linked.has(n.id));
     const stores = nodes.filter(n => n.kind !== "group" && n.kind !== "schema" && !isTable(n) && isStore(n));
     const storeSet = new Set(stores.map(n => n.id));
-    const procs = nodes.filter(n => n.kind === "item" && !storeSet.has(n.id) && adj.has(n.id));
-    const procSet = new Set(procs.map(n => n.id));
-    const medal = n => { const t = String(n.label).toLowerCase(); return t.includes("bronze") ? 0 : t.includes("silver") ? 1 : t.includes("gold") ? 2 : 3; };
-    for (const n of stores) {
-      const rs = (rowsOf.get(n.id) || []).map(m => m.rank).filter(r => r !== undefined);
-      if (n.rank !== undefined) rs.push(n.rank);
-      n._stage = rs.length ? rs.reduce((a, b) => a + b, 0) / rs.length : 1000 + medal(n);
-    }
-    const keys = [...new Set(stores.map(n => Math.round(n._stage)))].sort((a, b) => a - b);
-    const laneLit = n => LIT && (LIT.has(n.id) || (rowsOf.get(n.id) || []).some(r => LIT.has(r.id))) ? 0 : 1;
-    const cols = keys.map(k => stores.filter(n => Math.round(n._stage) === k)
-      .sort((a, b) => laneLit(a) - laneLit(b) || a._stage - b._stage || medal(a) - medal(b) || String(a.label).localeCompare(String(b.label))));
-    const colOf = new Map();
-    cols.forEach((list, i) => list.forEach(n => colOf.set(n.id, i)));
-    const storeOf = id => { if (storeSet.has(id)) return id; const n = S.nodes.get(id); return n && isTable(n) && storeSet.has(n.parent) ? n.parent : null; };
-    // gutter g lies left of data column g; the last one right of everything
-    const gut = new Map(), sub = new Map();
-    for (const p of procs) {
-      const ins = [], outs = [];
-      for (const x of adj.get(p.id) || []) {
-        const st = storeOf(x.o);
-        if (st === null) continue;
-        (x.e.target === p.id ? ins : outs).push(colOf.get(st));
+    const membersOf = sid => [...(rowsOf.get(sid) || []), ...(foldersOf.get(sid) || [])];
+    for (const st of stores) for (const m of membersOf(st.id)) storeOfMember.set(m.id, st.id);
+    const inMap = nodes.filter(n => n.kind !== "group" && (storeSet.has(n.id) || storeOfMember.has(n.id) || linked.has(n.id)));
+    const inG = new Set(inMap.map(n => n.id));
+    const isProc = id => N(id).kind === "item" && !storeSet.has(id);
+
+    // ---- 1. a column for everything: each link of the data flow points to a later column. In
+    // configuration layout 2 a lakehouse's datasets count as the lakehouse itself, so it stays one column.
+    const TOG = S.layout === 2;
+    const rep = id => (TOG && storeOfMember.get(id)) || id;
+    const isFlow = e => EDGE[e.kind].flow && (TOG || e.kind !== "shortcut");     // layout 1: a shortcut stays with its own lakehouse
+    // two things linked both ways (a notebook reading and writing the same lakehouse or table, a notebook
+    // reading the model it refreshes): the weaker way doesn't place anything, so a notebook sits before
+    // what it writes and after what it reads to check
+    const PRI = {write: 3, model_source: 3, report_model: 3, read: 2, run: 1, refresh: 1, shortcut: 1}, SEP = "\u0000";
+    const pri = new Map(), wt = new Map(), soft = new Map();          // wt: how many links; soft: links that only keep things close
+    for (const e of links) {
+      if (!inG.has(e.source) || !inG.has(e.target)) continue;
+      if (!isFlow(e)) {
+        const d = e.kind === "maintain" ? 1 : 0;                         // maintenance sits just before what it maintains
+        push(soft, e.source, {o: e.target, d}); push(soft, e.target, {o: e.source, d: -d});
+        continue;
       }
-      if (!ins.length && !outs.length) continue;
-      let best = null;
-      for (let g = 0; g <= cols.length; g++) {
-        let cost = 0, dist = 0;
-        for (const c of ins) { if (c >= g) cost += c - g + 1; dist += Math.abs(g - (c + 0.5)); }
-        for (const c of outs) { if (c < g) cost += g - c; dist += Math.abs(g - (c + 0.5)); }
-        if (!best || cost < best.cost || (cost === best.cost && (dist < best.dist - 1e-9 || (Math.abs(dist - best.dist) < 1e-9 && g > best.g)))) best = {g, cost, dist};
-      }
-      gut.set(p.id, best.g); sub.set(p.id, 0);
+      const a = rep(e.source), b = rep(e.target), k = a + SEP + b;
+      if (a === b) continue;                                            // layout 2: within one lakehouse
+      pri.set(k, Math.max(pri.get(k) || 0, PRI[e.kind] || 2)); wt.set(k, (wt.get(k) || 0) + 1);
     }
-    for (let pass = 0; pass < 8; pass++) for (const p of procs) {   // orchestrators before what they run, reports after their model
-      if (gut.has(p.id)) continue;
-      let g = null, sb = 0;
-      for (const x of adj.get(p.id) || []) {
-        if (!procSet.has(x.o) || !gut.has(x.o)) continue;
-        const gg = gut.get(x.o), ss = sub.get(x.o) + (x.e.source === p.id ? -1 : 1);
-        if (g === null || (x.e.source === p.id ? (gg < g || (gg === g && ss < sb)) : (gg > g || (gg === g && ss > sb)))) { g = gg; sb = ss; }
-      }
-      if (g !== null) { gut.set(p.id, g); sub.set(p.id, sb); }
+    const fOut = new Map(), fIn = new Map();
+    for (const [k, p] of pri) {
+      const [a, b] = k.split(SEP), bk = b + SEP + a, back = pri.get(bk);
+      if (back !== undefined && (p < back || (TOG && p === back && wt.get(k) < wt.get(bk)))) continue;   // the weaker way
+      push(fOut, a, b); push(fIn, b, a);
     }
-    for (const p of procs) if (!gut.has(p.id)) { gut.set(p.id, cols.length); sub.set(p.id, 0); }
-    const subsIn = [];
-    for (let g = 0; g <= cols.length; g++) {
-      const list = procs.filter(p => gut.get(p.id) === g);
-      const lo = list.length ? Math.min(...list.map(p => sub.get(p.id))) : 0;
-      for (const p of list) sub.set(p.id, sub.get(p.id) - lo);
-      subsIn.push(list.length ? Math.max(...list.map(p => sub.get(p.id))) + 1 : 0);
-    }
-    // widths
-    const storeW = n => clamp(Math.max(n.kind === "item" && n.type === "Lakehouse" ? measure(n.label, F.lake()) + 70 : measure(n.label, F.item()) + 60,
-      ...(rowsOf.get(n.id) || []).map(r => r._cols ? r.w + 20 : measure(r.label, F.small()) + 52)), 190, 380);
-    const colW = cols.map(list => Math.max(...list.map(storeW)));
-    const procW = Math.max(140, ...procs.map(p => p.w || 140)), SUBW = procW + 70;
-    let x = 0;
-    const gutX = [], colX = [];
-    for (let g = 0; g <= cols.length; g++) {
-      const w = subsIn[g] ? subsIn[g] * SUBW + 40 : (g === 0 || g === cols.length ? 0 : 90);
-      gutX.push(x + 40); x += w;
-      if (g < cols.length) { colX.push(x + colW[g] / 2); x += colW[g]; }
-    }
-    // data columns: store, then sections (schemas or Tables, then Files) with their rows
-    LANES = [];
-    cols.forEach((list, c) => {
-      let y = 0;
-      for (const n of list) {
-        const cw = colW[c];
-        n.w = cw;
-        target.set(n.id, [colX[c], y + n.h / 2]); y += n.h + 16;
-        const lane = {id: n.id, rows: [], sections: []}, secs = new Map();
-        for (const r of rowsOf.get(n.id) || []) { const k = r.kind === "file" ? "~Files" : (r.schema || "Tables"); if (!secs.has(k)) secs.set(k, []); secs.get(k).push(r); }
-        const fnode = k => { const f = S.nodes.get(folderId(n.id, k === "~Files" ? "files" : "t:" + k)); return f && vis.has(f.id) ? f : null; };
-        for (const f of nodes) if (f.kind === "schema" && f.parent === n.id) { const k = f.sec === "files" ? "~Files" : f.sec.slice(2); if (!secs.has(k)) secs.set(k, []); }
-        const secLit = k => LIT && secs.get(k).some(r => LIT.has(r.id)) ? 0 : 1;
-        const man = S.secOrder.get(n.id), mi = k => { const i = man ? man.indexOf(k) : -1; return i < 0 ? 1e9 : i; };   // folders you moved
-        const order = [...secs.keys()].sort((a, b) => mi(a) - mi(b) || secLit(a) - secLit(b) || (a === "~Files") - (b === "~Files") || a.localeCompare(b));
-        const heads = order.length > 1 || (order.length === 1 && order[0] !== "Tables") || order.some(fnode);
-        for (const k of order) {
-          const ro = S.rowOrder.get(`${n.id}|${k}`), ri = r => { const i = ro ? ro.indexOf(r.id) : -1; return i < 0 ? 1e9 : i; };   // datasets you moved
-          const rows = secs.get(k).sort((a, b) => ri(a) - ri(b) || (LIT ? LIT.has(b.id) - LIT.has(a.id) : 0) || byLabel(a, b)), sn = fnode(k);
-          if (sn) { sn.w = cw - 20; target.set(sn.id, [colX[c], y + sn.h / 2]); y += sn.h + 8; lane.sections.push({node: sn.id}); }
-          else if (heads && rows.length) { lane.sections.push({label: k === "~Files" ? "Files" : k, first: rows[0].id}); y += 22; }
-          for (const r of rows) { const h = r._cols ? r.h : 24; r.w = cw - 20; r.h = h; target.set(r.id, [colX[c], y + h / 2]); lane.rows.push(r.id); y += h + 6; }
+    const flowIds = [...new Set([...fOut.keys(), ...fIn.keys()])].sort(byName);
+    for (const l of fOut.values()) l.sort(byName);
+    const dag = new Map(), dagIn = new Map(), L = new Map();
+    let topo;
+    if (TOG) {
+      // layout 2: what only feeds the rest first, what is only fed last, and where things feed each other in
+      // a loop, the one whose outputs outweigh its inputs the most first; the links back are left out
+      topo = flowOrder(flowIds, fOut, fIn, (a, b) => wt.get(a + SEP + b) || 1, (a, b) => medal(N(a)) - medal(N(b)) || byName(a, b));
+      const at = new Map(topo.map((id, i) => [id, i]));
+      for (const a of topo) for (const b of fOut.get(a) || []) if (at.get(b) > at.get(a)) { push(dag, a, b); push(dagIn, b, a); }
+    } else {
+      // a cycle (a notebook reading and writing the same table) is broken where it closes, following the flow from its sources
+      const seen = new Map();
+      const dfs = root => {
+        const stack = [[root, 0]]; seen.set(root, 1);
+        while (stack.length) {
+          const top = stack[stack.length - 1], outs = fOut.get(top[0]) || [];
+          if (top[1] >= outs.length) { seen.set(top[0], 2); stack.pop(); continue; }
+          const v = outs[top[1]++];
+          if (seen.get(v) === 1) continue;
+          push(dag, top[0], v); push(dagIn, v, top[0]);
+          if (!seen.has(v)) { seen.set(v, 1); stack.push([v, 0]); }
         }
+      };
+      for (const id of flowIds) if (!fIn.has(id)) dfs(id);
+      for (const id of flowIds.filter(id => !seen.has(id)).sort((a, b) => isProc(b) - isProc(a))) if (!seen.has(id)) dfs(id);
+      const indeg = new Map();
+      for (const id of flowIds) indeg.set(id, (dagIn.get(id) || []).length);
+      topo = flowIds.filter(id => !indeg.get(id));
+      for (let i = 0; i < topo.length; i++) for (const v of dag.get(topo[i]) || []) { indeg.set(v, indeg.get(v) - 1); if (!indeg.get(v)) topo.push(v); }
+    }
+    for (const u of topo) { if (!L.has(u)) L.set(u, 0); for (const v of dag.get(u) || []) L.set(v, Math.max(L.get(v) || 0, L.get(u) + 1)); }
+    // a lakehouse's datasets: layout 2 keeps all of them in the lakehouse's column; layout 1 puts the ones
+    // that aren't part of the flow with the rest of their lakehouse (a folder with its first datasets) and
+    // the lakehouse's name at its first column
+    const secOf = m => m.kind === "schema" ? folderKey(m) : rowKey(m);
+    const placeStore = sid => {
+      const ms = membersOf(sid);
+      if (TOG) { const l = L.get(sid); if (l === undefined) return false; for (const m of ms) L.set(m.id, l); return true; }
+      const count = new Map();
+      for (const m of ms) if (L.has(m.id)) count.set(L.get(m.id), (count.get(L.get(m.id)) || 0) + 1);
+      let d;
+      for (const [l, c] of count) if (d === undefined || c > count.get(d) || (c === count.get(d) && l < d)) d = l;
+      if (d === undefined) d = L.get(sid);
+      if (d === undefined) return false;
+      for (const r of ms) if (!L.has(r.id) && r.kind !== "schema") L.set(r.id, d);
+      if (!L.has(sid)) L.set(sid, Math.min(...ms.filter(m => L.has(m.id)).map(m => L.get(m.id))));
+      for (const f of ms) if (!L.has(f.id)) {
+        const ls = ms.filter(r => r.kind !== "schema" && secOf(r) === secOf(f) && L.has(r.id)).map(r => L.get(r.id));
+        L.set(f.id, ls.length ? Math.min(...ls) : L.get(sid));
+      }
+      return true;
+    };
+    if (TOG) for (const st of stores) placeStore(st.id);
+    // where the flow leaves room: a lakehouse's datasets join the column holding more of them, and
+    // notebooks and the like move next to what they link to (an orchestrator just before what it runs)
+    const lo = id => (dagIn.get(id) || []).reduce((m, u) => Math.max(m, L.get(u) + 1), 0);
+    const hi = id => (dag.get(id) || []).reduce((m, v) => Math.min(m, L.get(v) - 1), Infinity);
+    const groups = new Map();
+    for (const id of flowIds) { const s = storeOfMember.get(id) || (storeSet.has(id) && membersOf(id).length ? id : null); if (s) push(groups, s, id); }
+    const cohere = () => {
+      let moved = false;
+      for (const list of groups.values()) {
+        if (list.length < 2) continue;
+        const count = new Map();
+        for (const id of list) count.set(L.get(id), (count.get(L.get(id)) || 0) + 1);
+        for (const id of list) {
+          const cur = L.get(id), a = lo(id), b = hi(id), k = count.get(cur);
+          let best = cur, bc = 0;
+          for (const [l, c] of count) if (l !== cur && l >= a && l <= b && c >= k && (c > bc || (c === bc && Math.abs(l - cur) < Math.abs(best - cur)))) { best = l; bc = c; }
+          if (best === cur) continue;
+          if (k === 1) count.delete(cur); else count.set(cur, k - 1);
+          count.set(best, count.get(best) + 1); L.set(id, best); moved = true;
+        }
+      }
+      return moved;
+    };
+    const procs = topo.filter(isProc);
+    const settle = list => {
+      let moved = false;
+      for (const id of list) {
+        const a = lo(id), b = hi(id), cur = L.get(id);
+        if (a >= b) continue;
+        const want = [];
+        for (const u of dagIn.get(id) || []) want.push(L.get(u) + 1);
+        for (const v of dag.get(id) || []) want.push(L.get(v) - 1);
+        for (const s of soft.get(id) || []) if (L.has(s.o)) want.push(L.get(s.o) - s.d);
+        if (!want.length) continue;
+        want.sort((x, y) => x - y);
+        const m = clamp(clamp(cur, want[(want.length - 1) >> 1], want[want.length >> 1]), a, b);
+        if (m !== cur) { L.set(id, m); moved = true; }
+      }
+      return moved;
+    };
+    for (let i = 0; i < 8; i++) if (!(cohere() | settle(i % 2 ? procs.slice().reverse() : procs))) break;
+    // what isn't part of the flow: with its lakehouse, or next to what it links to
+    for (const st of stores) placeStore(st.id);
+    const viaSoft = id => {
+      const want = (soft.get(id) || []).filter(s => L.has(s.o)).map(s => L.get(s.o) - s.d).sort((a, b) => a - b);
+      return want.length ? want[(want.length - 1) >> 1] : undefined;
+    };
+    const nearLinked = () => {
+      for (let pass = 0; pass < 2; pass++) for (const n of inMap) if (!L.has(n.id) && !storeOfMember.has(n.id)) {
+        const l = viaSoft(n.id);
+        if (l !== undefined) { L.set(n.id, l); if (storeSet.has(n.id)) placeStore(n.id); }
+      }
+    };
+    nearLinked();
+    // lakehouses nothing links to yet: after the rest, bronze to gold (and what links only to them with them)
+    let maxL = -1;
+    for (const l of L.values()) maxL = Math.max(maxL, l);
+    const later = st => { L.set(st.id, maxL + 1 + medal(st)); placeStore(st.id); };
+    for (const st of stores) if (!L.has(st.id) && membersOf(st.id).length) later(st);
+    nearLinked();
+    for (const st of stores) if (!L.has(st.id)) later(st);
+    for (const n of inMap) if (!L.has(n.id)) { const l = viaSoft(n.id); L.set(n.id, l !== undefined ? l : maxL + 1); }
+    const used = [...new Set(L.values())].sort((a, b) => a - b), at = new Map(used.map((l, i) => [l, i]));
+    for (const [id, l] of L) L.set(id, at.get(l));
+
+    // ---- 2. what each column holds: a lakehouse's datasets at that stage under its name, or one item
+    // port: where a link meets an item, by the item's id: its unit (u) and how far down in it (h, its hook)
+    const units = [], unitOf = new Map(), port = new Map();
+    const addUnit = u => { units.push(u); for (const id of u.ports.keys()) { unitOf.set(id, u); port.set(id, {u, h: 0}); } return u; };
+    const storeLabelW = n => n.kind === "item" && n.type === "Lakehouse" ? measure(n.label, F.lake) + 70 : measure(n.label, F.item) + 60;
+    const rowW = r => r._cols ? r.w + 20 : measure(r.label, F.small) + 52;
+    // a lakehouse's column top down: its name (or room for it on a later column), then each folder (its
+    // node or heading) with its datasets; worked out again when the datasets change order
+    const fillSeg = u => {
+      const {lane, store: st, ports} = u;
+      ports.clear(); lane.rows = []; lane.sections = [];
+      let y = lane.ghost ? GHOST_H : st.h + 16;
+      if (!lane.ghost) ports.set(st.id, st.h / 2);
+      for (const sc of u.secs) {
+        if (sc.node) { ports.set(sc.node.id, y + sc.node.h / 2); y += sc.node.h + 8; lane.sections.push({node: sc.node.id}); }
+        else if (u.heads && sc.rows.length) { lane.sections.push({label: sc.key === "~Files" ? "Files" : sc.key, first: sc.rows[0].id}); y += 22; }
+        for (const r of sc.rows) { ports.set(r.id, y + r.h / 2); lane.rows.push(r.id); y += r.h + 6; }
+      }
+      const ids = [...ports.keys()];
+      lane.anchor = ids[0]; lane.lead = ports.get(ids[0]) - N(ids[0]).h / 2;
+      u.h = Math.max(...ids.map(id => ports.get(id) + N(id).h / 2));
+    };
+    LANES = [];
+    for (const st of stores) {
+      const byL = new Map(), headL = L.get(st.id);
+      for (const m of membersOf(st.id)) push(byL, L.get(m.id), m);
+      if (!byL.has(headL)) byL.set(headL, []);
+      let more = 0;
+      for (const [l, list] of [...byL].sort((a, b) => a[0] - b[0])) {
+        // okey: what your move of this column is kept under (the lakehouse's own column: the lakehouse)
+        const head = l === headL, lane = {id: st.id, key: `${st.id}@${l}`, okey: head ? st.id : `${st.id}#${++more}`, ghost: !head, rows: [], sections: [], anchor: null, lead: 0};
+        let w = head ? storeLabelW(st) : measure(st.label, F.item) + 60;
+        const secs = new Map(), fnode = new Map();
+        for (const m of list) {
+          if (m.kind === "schema") { fnode.set(folderKey(m), m); if (!secs.has(folderKey(m))) secs.set(folderKey(m), []); }
+          else push(secs, rowKey(m), m);
+        }
+        const secLit = k => LIT && (secs.get(k).some(r => LIT.has(r.id)) || (fnode.has(k) && LIT.has(fnode.get(k).id))) ? 0 : 1;
+        const man = S.secOrder.get(st.id), mi = k => { const i = man ? man.indexOf(k) : -1; return i < 0 ? 1e9 : i; };   // folders you moved
+        const md = k => TOG ? medal({label: k}) : 0;                     // layout 2: schemas bronze, silver, gold in that order
+        const order = [...secs.keys()].sort((a, b) => mi(a) - mi(b) || secLit(a) - secLit(b) || (a === "~Files") - (b === "~Files") || md(a) - md(b) || a.localeCompare(b));
+        const heads = order.length > 1 || (order.length === 1 && order[0] !== "Tables") || order.some(k => fnode.has(k));
+        const secList = order.map(k => {
+          const ro = S.rowOrder.get(`${st.id}|${k}`), ri = r => { const i = ro ? ro.indexOf(r.id) : -1; return i < 0 ? 1e9 : i; };   // datasets you moved
+          const rows = secs.get(k).sort((a, b) => ri(a) - ri(b) || (LIT ? LIT.has(b.id) - LIT.has(a.id) : 0) || byLabel(a, b));
+          for (const r of rows) { r.h = r._cols ? r.h : 24; w = Math.max(w, rowW(r)); }
+          return {key: k, node: fnode.get(k) || null, rows, fixed: !!ro};
+        });
+        const u = {kind: "seg", layer: l, w: clamp(w, 190, 380), h: 0, ports: new Map(), lane, store: st, secs: secList, heads, rank: medal(st), name: String(st.label)};
+        fillSeg(u);
+        u.lit = [...u.ports.keys()].some(lit);
         LANES.push(lane);
-        y += 44;
-      }
-    });
-    // items between the columns, in the order of what they connect to
-    const bary = new Map();
-    for (const p of procs) {
-      const ys = (adj.get(p.id) || []).map(x => target.get(x.o)).filter(Boolean).map(v => v[1]);
-      if (ys.length) bary.set(p.id, ys.reduce((a, b) => a + b, 0) / ys.length);
-    }
-    for (let pass = 0; pass < 4; pass++) for (const p of procs) {
-      if (bary.has(p.id) && pass === 0) continue;
-      const ys = (adj.get(p.id) || []).map(x => bary.get(x.o)).filter(v => v !== undefined);
-      if (ys.length && !(adj.get(p.id) || []).some(x => target.has(x.o))) bary.set(p.id, ys.reduce((a, b) => a + b, 0) / ys.length);
-    }
-    for (let g = 0; g <= cols.length; g++) for (let sb = 0; sb < subsIn[g]; sb++) {
-      const list = procs.filter(p => gut.get(p.id) === g && sub.get(p.id) === sb)
-        .sort((a, b) => (LIT ? LIT.has(b.id) - LIT.has(a.id) : 0) || (bary.get(a.id) || 0) - (bary.get(b.id) || 0) || String(a.label).localeCompare(String(b.label)));
-      let last = -Infinity;
-      for (const p of list) {
-        const y = Math.max(bary.get(p.id) || 0, last + p.h / 2 + 18);
-        target.set(p.id, [gutX[g] + sb * SUBW + procW / 2, y]); last = y + p.h / 2;
+        addUnit(u);
       }
     }
+    for (const n of inMap) if (!storeSet.has(n.id) && !storeOfMember.has(n.id))
+      addUnit({kind: "node", layer: L.get(n.id), w: n.w, h: n.h, ports: new Map([[n.id, n.h / 2]]), lit: lit(n.id), rank: 3, name: String(n.label)});
+    // a link passing columns gets a slot (a bend) in each of them
+    const pairs = [], bends = [];      // pairs: links between neighbouring columns, the left end first
+    let nb = 0;
+    for (const e of links) {
+      const ua = unitOf.get(e.source), ub = unitOf.get(e.target);
+      if (!ua || !ub || ua.layer === ub.layer) continue;
+      const fwd = ua.layer < ub.layer, [p, q] = fwd ? [e.source, e.target] : [e.target, e.source], ids = [];
+      let prev = p;
+      for (let l = Math.min(ua.layer, ub.layer) + 1; l < Math.max(ua.layer, ub.layer); l++) {
+        const id = `~bend${nb++}`;
+        addUnit({kind: "bend", layer: l, w: 0, h: BEND, ports: new Map([[id, BEND / 2]]), lit: lit(e.source) && lit(e.target), rank: 3, name: ""});
+        pairs.push([prev, id]); ids.push(id); prev = id;
+      }
+      pairs.push([prev, q]);
+      if (ids.length) bends.push({e, ids, fwd});
+    }
+
+    // ---- 3. the order within each column: as few crossings as can be found, the highlighted chain on top
+    const cols = [];
+    for (const u of units) (cols[u.layer] || (cols[u.layer] = [])).push(u);
+    for (let l = 0; l < cols.length; l++) if (!cols[l]) cols[l] = [];
+    // the hook: where a link meets an item, its middle (a table showing its columns: its name)
+    const setHooks = u => { for (const [id, off] of u.ports) { const n = u.kind === "bend" ? null : N(id); port.get(id).h = off - (n && n._cols ? n.h / 2 - 12 : 0); } };
+    for (const u of units) setHooks(u);
+    // left / right: for each item, its links to the column before and after (own: its end of the link, a: the
+    // port there, b: the port at the other end); portL / portR: the same for each end of a link
+    const left = new Map(), right = new Map(), byCol = new Map(), portL = new Map(), portR = new Map();
+    for (const pr of pairs) {
+      const ua = unitOf.get(pr[0]), ub = unitOf.get(pr[1]), pa = port.get(pr[0]), pb = port.get(pr[1]);
+      push(right, ua, {own: pr[0], id: pr[1], a: pa, b: pb}); push(left, ub, {own: pr[1], id: pr[0], a: pb, b: pa}); push(byCol, ua.layer, {pa, pb});
+      push(portR, pr[0], pr[1]); push(portL, pr[1], pr[0]);
+    }
+    const portY = id => { const r = port.get(id); return r.u.top + r.h; };
+    const gapOf = (a, b) => MARGIN[a.kind] + MARGIN[b.kind];
+    const pack = list => { let y = 0; list.forEach((u, i) => { u.top = y; y += u.h + (i + 1 < list.length ? gapOf(u, list[i + 1]) : 0); }); };
+    // an item linked only to something in its own column (a SQL endpoint to its lakehouse) stays right under it
+    const sat = new Map();
+    for (const u of units) {
+      if (u.kind === "bend" || left.has(u) || right.has(u) || u.ports.size > 1) continue;     // never a lakehouse's column of datasets
+      for (const id of u.ports.keys()) {
+        const s = (soft.get(id) || []).map(s => unitOf.get(s.o)).find(v => v && v !== u && v.layer === u.layer && sat.get(v) !== u);
+        if (s) { sat.set(u, s); break; }
+      }
+    }
+    const rootOf = u => { let p = u; for (let i = 0; i < 8 && sat.has(p); i++) p = sat.get(p); return p; };
+    const satsOf = new Map();
+    for (const s of sat.keys()) push(satsOf, rootOf(s), s);
+    const glue = list => {
+      if (!sat.size) return;
+      const out = [];
+      for (const u of list) if (!sat.has(u)) { out.push(u); for (const s of satsOf.get(u) || []) out.push(s); }
+      if (out.length < list.length) for (const s of list) if (!out.includes(s)) out.push(s);   // a ring of them: as they come
+      list.splice(0, list.length, ...out);
+    };
+    // items linked to each other form a group; each column holds the groups one after the other,
+    // the highlighted one (else the biggest) first
+    const near = new Map(), grp = new Map(), sizes = [], lits = [];
+    for (const [a, b] of pairs) { const ua = unitOf.get(a), ub = unitOf.get(b); push(near, ua, ub); push(near, ub, ua); }
+    for (const [s, p] of sat) { push(near, s, p); push(near, p, s); }
+    for (const u of units) {
+      if (grp.has(u)) continue;
+      const g = sizes.length, q = [u];
+      let size = 0, on = false;
+      grp.set(u, g);
+      for (let i = 0; i < q.length; i++) {
+        const v = q[i];
+        if (v.kind !== "bend") size++;
+        on = on || v.lit;
+        for (const w of near.get(v) || []) if (!grp.has(w)) { grp.set(w, g); q.push(w); }
+      }
+      sizes.push(size); lits.push(on);
+    }
+    const gOrder = sizes.map((_, g) => g).sort((a, b) => lits[b] - lits[a] || sizes[b] - sizes[a] || a - b), gRank = new Map(gOrder.map((g, i) => [g, i]));
+    for (const u of units) u.g = gRank.get(grp.get(u));
+    const KIND = {seg: 0, node: 1, bend: 2};
+    for (const list of cols) {
+      list.sort((a, b) => a.g - b.g || b.lit - a.lit || KIND[a.kind] - KIND[b.kind] || a.rank - b.rank || numOrder(a.name, b.name));
+      glue(list); pack(list);
+    }
+    const centre = (u, side) => {
+      const l = side.get(u);
+      if (!l) return u.top + u.h / 2;
+      let s = 0;
+      for (const p of l) s += p.b.u.top + p.b.h - p.a.h;
+      return s / l.length + u.h / 2;
+    };
+    const sortCol = (list, side) => {
+      list.forEach((u, i) => { u.centre = centre(u, side) + i * 1e-6; });
+      list.sort((a, b) => a.g - b.g || b.lit - a.lit || a.centre - b.centre);
+      glue(list); pack(list);
+    };
+    // configuration layout 2: inside a lakehouse, the datasets of each folder follow where their links go
+    // too (highlighted ones first; a folder you put in order yourself keeps it)
+    const segs = TOG ? units.filter(u => u.kind === "seg" && u.secs.some(sc => !sc.fixed && sc.rows.length > 1)) : [];
+    for (const u of segs) u.sortable = true;
+    const sortRows = (u, side) => {
+      let moved = false;
+      for (const sc of u.secs) {
+        if (sc.fixed || sc.rows.length < 2) continue;
+        const at = new Map();
+        for (const r of sc.rows) { const o = side.get(r.id); at.set(r, o ? o.reduce((t, id) => t + portY(id), 0) / o.length : portY(r.id)); }
+        const was = sc.rows.slice();
+        sc.rows.sort((a, b) => lit(b.id) - lit(a.id) || at.get(a) - at.get(b));
+        moved = moved || sc.rows.some((r, i) => r !== was[i]);
+      }
+      if (moved) { fillSeg(u); setHooks(u); }
+    };
+    const sweep = (l, side, ports) => { for (const u of cols[l]) if (u.sortable) sortRows(u, ports); sortCol(cols[l], side); };
+    const inversions = a => {
+      let n = 0;
+      const tmp = new Array(a.length);
+      for (let w = 1; w < a.length; w *= 2) for (let s = 0; s < a.length; s += 2 * w) {
+        const mid = Math.min(s + w, a.length), end = Math.min(s + 2 * w, a.length);
+        let i = s, j = mid, k = s;
+        while (i < mid && j < end) { if (a[j] < a[i]) { n += mid - i; tmp[k++] = a[j++]; } else tmp[k++] = a[i++]; }
+        while (i < mid) tmp[k++] = a[i++];
+        while (j < end) tmp[k++] = a[j++];
+        for (let t = s; t < end; t++) a[t] = tmp[t];
+      }
+      return n;
+    };
+    const crossings = () => {
+      let n = 0;
+      for (const list of byCol.values()) n += inversions(list.map(({pa, pb}) => [pa.u.top + pa.h, pb.u.top + pb.h]).sort((p, q) => p[0] - q[0] || p[1] - q[1]).map(p => p[1]));
+      return n;
+    };
+    const snap = () => ({cols: cols.map(l => l.slice()), rows: segs.map(u => u.secs.map(sc => sc.rows.slice()))});
+    let best = snap(), fewest = crossings();
+    for (let it = 0; it < 12 && fewest > 0; it++) {
+      if (it % 2 === 0) for (let l = 1; l < cols.length; l++) sweep(l, left, portL);
+      else for (let l = cols.length - 2; l >= 0; l--) sweep(l, right, portR);
+      const c = crossings();
+      if (c < fewest) { fewest = c; best = snap(); }
+    }
+    for (let l = 0; l < cols.length; l++) { cols[l] = best.cols[l]; pack(cols[l]); }
+    segs.forEach((u, i) => { u.secs.forEach((sc, j) => { sc.rows = best.rows[i][j]; }); fillSeg(u); setHooks(u); });
+    // then neighbours in a column swap places wherever that crosses fewer links
+    if (pairs.length < 8000) {
+      const ys = (u, side) => (side.get(u) || []).map(p => p.b.u.top + p.b.h);
+      const above = (A, B) => { let n = 0; for (const a of A) for (const b of B) if (a > b) n++; return n; };
+      for (let pass = 0, swapped = true; swapped && pass < 6; pass++) {
+        swapped = false;
+        for (const list of cols) {
+          for (let i = 0; i + 1 < list.length; i++) {
+            const u = list[i], v = list[i + 1];
+            if (sat.has(u) || sat.has(v) || u.lit !== v.lit || u.g !== v.g) continue;
+            const ul = ys(u, left), ur = ys(u, right), vl = ys(v, left), vr = ys(v, right);
+            if (above(ul, vl) + above(ur, vr) > above(vl, ul) + above(vr, ur)) { list[i] = v; list[i + 1] = u; swapped = true; }
+          }
+          glue(list); pack(list);
+        }
+      }
+    }
+
+    // ---- 4. heights: level with what they link to, in order, without overlapping (a weighted
+    // least-squares fit under the spacing, solved column by column by pooling adjacent violators),
+    // each group on its own; then the groups are stacked as close as they fit, column by column
+    const settleCol = (list, sides) => {
+      let blocks = [], acc = 0;
+      const flush = () => { for (const b of blocks) for (let i = b.from; i <= b.to; i++) list[i].top = b.s / b.w + list[i]._c; blocks = []; };
+      list.forEach((u, i) => {
+        if (i && u.g !== list[i - 1].g) flush();
+        let s = 0, n = 0;
+        for (const side of sides) for (const p of side.get(u) || []) { s += p.b.u.top + p.b.h - p.a.h; n++; }
+        const d = n ? s / n : u.top, w = n || 0.05;
+        u._c = acc;
+        let b = {w, s: w * (d - acc), from: i, to: i};
+        if (sat.has(u) && blocks.length) { const p = blocks.pop(); b = {w: p.w + b.w, s: p.s + b.s, from: p.from, to: b.to}; }   // right under what it belongs to
+        while (blocks.length && blocks[blocks.length - 1].s / blocks[blocks.length - 1].w >= b.s / b.w) {
+          const p = blocks.pop();
+          b = {w: p.w + b.w, s: p.s + b.s, from: p.from, to: b.to};
+        }
+        blocks.push(b);
+        acc += u.h + (i + 1 < list.length ? gapOf(u, list[i + 1]) : 0);
+      });
+      flush();
+    };
+    for (let it = 0; it < 10; it++) {
+      const down = it % 2 === 0, sides = it >= 6 ? [left, right] : [down ? left : right];
+      for (let k = 0; k < cols.length; k++) settleCol(cols[down ? k : cols.length - 1 - k], sides);
+    }
+    const inGroup = new Map(), sky = new Map();       // sky: how far down each column is taken
+    for (const u of units) push(inGroup, u.g, u);
+    for (let g = 0; g < gOrder.length; g++) {
+      const list = inGroup.get(g) || [];
+      let shift = -Infinity;
+      for (const u of list) if (sky.has(u.layer)) shift = Math.max(shift, sky.get(u.layer) + MARGIN[u.kind] + 30 - u.top);
+      if (shift === -Infinity) shift = -Math.min(...list.map(u => u.top));   // shares no column with the ones before: on top
+      for (const u of list) u.top += shift;
+      for (const u of list) sky.set(u.layer, Math.max(sky.has(u.layer) ? sky.get(u.layer) : -Infinity, u.top + u.h + MARGIN[u.kind]));
+    }
+    let minTop = Infinity;
+    for (const u of units) minTop = Math.min(minTop, u.top);
+    if (Number.isFinite(minTop)) for (const u of units) u.top -= minTop;
+
+    // ---- 5. the columns side by side, further apart where links cross the gap steeply
+    const segW = cols.map(list => list.reduce((m, u) => u.kind === "seg" ? Math.max(m, u.w) : m, 0));
+    const colW = cols.map((list, l) => list.reduce((m, u) => Math.max(m, u.kind === "seg" ? segW[l] : u.w), 0));
+    const steep = cols.map(() => 0);
+    for (const [a, b] of pairs) { const l = unitOf.get(a).layer; steep[l] = Math.max(steep[l], Math.abs(portY(a) - portY(b))); }
+    const X = [];
+    let x = 0;
+    for (let l = 0; l < cols.length; l++) { if (l) x += clamp(80 + steep[l - 1] * 0.12, 120, 240); X.push(x + colW[l] / 2); x += colW[l]; }
+    for (const u of units) {
+      if (u.kind === "bend") continue;
+      if (u.kind === "seg") for (const id of u.ports.keys()) N(id).w = id === u.store.id ? segW[u.layer] : segW[u.layer] - 20;
+      for (const [id, off] of u.ports) target.set(id, [X[u.layer], u.top + off]);
+    }
+    const routes = new Map();
+    for (const {e, ids, fwd} of bends) {
+      const pts = [];
+      for (const id of ids) { const u = unitOf.get(id), y = u.top + BEND / 2, hw = colW[u.layer] / 2; pts.push(X[u.layer] - hw, y, X[u.layer] + hw, y); }
+      if (fwd) { routes.set(e.id, pts); continue; }
+      const back = [];
+      for (let i = pts.length - 2; i >= 0; i -= 2) back.push(pts[i], pts[i + 1]);
+      routes.set(e.id, back);
+    }
+
     // what isn't linked: grouped (like the left panel) in a band above
     const rest = nodes.filter(n => !target.has(n.id) && n.kind !== "group" && n.kind !== "schema" && !isTable(n));
     const blocks = new Map();
@@ -812,36 +1353,41 @@
       if (b.head) { target.set(b.head.id, [x0 + bw / 2, y + b.head.h / 2]); y += b.head.h + 12; }
       for (const n of b.list) { target.set(n.id, [x0 + bw / 2, y + n.h / 2]); y += n.h + 10; }
     }
-    // the user's own moves, kept relative to this arrangement (moving a lakehouse carries its column)
-    if (S.offsets.size) {
+    // the user's own moves (in this layout), kept relative to this arrangement (moving a lakehouse carries its column)
+    const off = moves();
+    if (off.size) {
       const laneOf = new Map();
-      for (const lane of LANES) { for (const id of lane.rows) laneOf.set(id, lane.id); for (const sc of lane.sections) if (sc.node) laneOf.set(sc.node, lane.id); }
+      for (const lane of LANES) { for (const id of lane.rows) laneOf.set(id, lane.okey); for (const sc of lane.sections) if (sc.node) laneOf.set(sc.node, lane.okey); }
       for (const [id, pos] of target) {
-        const own = laneOf.has(id) ? null : S.offsets.get(id), lane = laneOf.has(id) ? S.offsets.get(laneOf.get(id)) : null;   // datasets and folders stay in their column
+        const own = laneOf.has(id) ? null : off.get(id), lane = laneOf.has(id) ? off.get(laneOf.get(id)) : null;   // datasets and folders stay in their column
         const dx = (own ? own.dx : 0) + (lane ? lane.dx : 0), dy = (own ? own.dy : 0) + (lane ? lane.dy : 0);
         if (dx || dy) target.set(id, [pos[0] + dx, pos[1] + dy]);
       }
     }
     if (S.opts.snap) keepApart(target);
-    moveTo(target, animate, anchor);
+    moveTo(target, animate, anchor, routes);
   }
-  // Nothing overlaps in the Structured view. A lakehouse column (its name, folders and the tables not
+  // Nothing overlaps on the map. Each column of a lakehouse (its name, folders and the tables not
   // moved on their own) is one block, everything else a block of its own. Blocks the user moved are
   // placed last and nudged up or down to the nearest free spot; the tidy arrangement itself stays.
   function keepApart(target) {
-    const GAP = 12, PAD = 10, laneOf = new Map(), blocks = new Map();
-    for (const lane of LANES) for (const id of [lane.id, ...lane.sections.filter(sc => sc.node).map(sc => sc.node), ...lane.rows]) laneOf.set(id, lane.id);
+    const GAP = 12, PAD = 10, laneOf = new Map(), keyOf = new Map(), blocks = new Map();
+    for (const lane of LANES) for (const id of [...(lane.ghost ? [] : [lane.id]), ...lane.sections.filter(sc => sc.node).map(sc => sc.node), ...lane.rows]) { laneOf.set(id, lane.okey); keyOf.set(id, lane.key); }
     for (const [id, pos] of target) {
       const n = S.nodes.get(id);
       if (!n || !V.vis.has(id) || !n.w) continue;
-      const key = laneOf.get(id) || id, pad = laneOf.has(id) ? PAD : 0;
+      const key = keyOf.get(id) || id, pad = keyOf.has(id) ? PAD : 0;
       let b = blocks.get(key);
       if (!b) blocks.set(key, b = {ids: [], x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity});
       b.ids.push(id);
       b.x0 = Math.min(b.x0, pos[0] - n.w / 2 - pad); b.x1 = Math.max(b.x1, pos[0] + n.w / 2 + pad);
       b.y0 = Math.min(b.y0, pos[1] - n.h / 2 - pad); b.y1 = Math.max(b.y1, pos[1] + n.h / 2 + pad);
     }
-    const moved = b => b.ids.some(id => S.offsets.has(id) || (laneOf.has(id) && S.offsets.has(laneOf.get(id))));
+    for (const lane of LANES) {                     // a lakehouse's later column: its name on top is part of it
+      const b = lane.ghost && blocks.get(lane.key), a = target.get(lane.anchor), n = S.nodes.get(lane.anchor);
+      if (b && a && n) b.y0 = Math.min(b.y0, a[1] - n.h / 2 - lane.lead - PAD);
+    }
+    const off = moves(), moved = b => b.ids.some(id => off.has(id) || (laneOf.has(id) && off.has(laneOf.get(id))));
     const byY = (a, b) => a.y0 - b.y0, list = [...blocks.values()];
     // Who keeps its place when two would overlap: what you clicked (pinned, selected), then what you just
     // dropped, then the highlighted chain, then the tidy arrangement, then items you moved earlier. The
@@ -851,7 +1397,16 @@
       : lit && b.ids.some(id => lit.has(id)) ? 2 : moved(b) ? 4 : 3;
     const order = list.sort((a, b) => rank(a) - rank(b) || byY(a, b)), placed = [];
     const hit = (a, b) => a.x0 < b.x1 + GAP && b.x0 < a.x1 + GAP && a.y0 < b.y1 + GAP && b.y0 < a.y1 + GAP;
-    const free = (b, dy) => { const r = {x0: b.x0, x1: b.x1, y0: b.y0 + dy, y1: b.y1 + dy}; return !placed.some(p => hit(r, p)); };
+    // the placed blocks by stretches of x: two blocks only meet when their x ranges do, so a spot is checked against those
+    const BW = 400, byX = new Map();
+    const free = (b, dy) => {
+      const r = {x0: b.x0, x1: b.x1, y0: b.y0 + dy, y1: b.y1 + dy};
+      for (let c = Math.floor((b.x0 - GAP) / BW), c1 = Math.floor((b.x1 + GAP) / BW); c <= c1; c++) {
+        const l = byX.get(c);
+        if (l) for (const p of l) if (hit(r, p)) return false;
+      }
+      return true;
+    };
     for (const b of order) {
       let dy = 0;
       if (!free(b, 0)) {
@@ -860,41 +1415,57 @@
         if (dy === undefined) dy = Math.max(...placed.map(p => p.y1)) + GAP - b.y0 + 1;
       }
       if (dy) for (const id of b.ids) { const pos = target.get(id); target.set(id, [pos[0], pos[1] + dy]); }
-      placed.push({x0: b.x0, x1: b.x1, y0: b.y0 + dy, y1: b.y1 + dy});
+      const p = {x0: b.x0, x1: b.x1, y0: b.y0 + dy, y1: b.y1 + dy};
+      placed.push(p);
+      for (let c = Math.floor(p.x0 / BW), c1 = Math.floor(p.x1 / BW); c <= c1; c++) { let l = byX.get(c); if (!l) byX.set(c, l = []); l.push(p); }
     }
   }
-  // While dragging in the Structured view: snap the item into line with a nearby one (centres or edges
+  // While dragging: snap the item into line with a nearby one (centres or edges
   // within 8 pixels) and return the guide lines to draw. Alt held down: no snapping.
   function snapDrag(pr, kx, ky) {
     const n = pr.node, own = [...pr.movers, ...pr.followers].find(g => g.m === n);
     if (!own) return {sx: 0, sy: 0, guides: []};
     const px = own.ox + kx, py = own.oy + ky, T = 8 / S.view.k, moving = new Set([...pr.movers, ...pr.followers].map(g => g.m.id));
     let bx = null, by = null;
+    const tryX = (x, line, o) => { const d = x - px; if (Math.abs(d) <= T && (!bx || Math.abs(d) < Math.abs(bx.d))) bx = {d, line, o}; };
+    const tryY = (y, line, o) => { const d = y - py; if (Math.abs(d) <= T && (!by || Math.abs(d) < Math.abs(by.d))) by = {d, line, o}; };
     for (const o of V.nodes) {
       if (moving.has(o.id) || o.kind === "group" || !Number.isFinite(o.x)) continue;
-      for (const [x, line] of [[o.x, o.x], [o.x - o.w / 2 + n.w / 2, o.x - o.w / 2], [o.x + o.w / 2 - n.w / 2, o.x + o.w / 2]]) {
-        const d = x - px; if (Math.abs(d) <= T && (!bx || Math.abs(d) < Math.abs(bx.d))) bx = {d, line, o};
-      }
-      for (const [y, line] of [[o.y, o.y], [o.y - o.h / 2 + n.h / 2, o.y - o.h / 2], [o.y + o.h / 2 - n.h / 2, o.y + o.h / 2]]) {
-        const d = y - py; if (Math.abs(d) <= T && (!by || Math.abs(d) < Math.abs(by.d))) by = {d, line, o};
-      }
+      tryX(o.x, o.x, o); tryX(o.x - o.w / 2 + n.w / 2, o.x - o.w / 2, o); tryX(o.x + o.w / 2 - n.w / 2, o.x + o.w / 2, o);
+      tryY(o.y, o.y, o); tryY(o.y - o.h / 2 + n.h / 2, o.y - o.h / 2, o); tryY(o.y + o.h / 2 - n.h / 2, o.y + o.h / 2, o);
     }
     const sx = bx ? bx.d : 0, sy = by ? by.d : 0, guides = [];
     if (bx) guides.push({x: bx.line, y0: Math.min(py + sy - n.h / 2, bx.o.y - bx.o.h / 2) - 8, y1: Math.max(py + sy + n.h / 2, bx.o.y + bx.o.h / 2) + 8});
     if (by) guides.push({y: by.line, x0: Math.min(px + sx - n.w / 2, by.o.x - by.o.w / 2) - 8, x1: Math.max(px + sx + n.w / 2, by.o.x + by.o.w / 2) + 8});
     return {sx, sy, guides};
   }
-  function moveTo(target, animate, anchor = null) {
+  function moveTo(target, animate, anchor = null, routes = null) {
     // keep the anchor (the item just clicked) where it is on screen while everything else moves
     const a = anchor && S.nodes.get(anchor);
     if (a && target.has(anchor) && Number.isFinite(a.x)) {
       const [tx, ty] = target.get(anchor), k = S.view.k;
       if (Math.abs(tx - a.x) + Math.abs(ty - a.y) > 1) goTo({k, x: S.view.x - (tx - a.x) * k, y: S.view.y - (ty - a.y) * k}, animate && !REDUCED);
     }
-    S.alpha = 0;
     if (!animate || REDUCED) {
-      for (const [id, [x, y]] of target) { const n = S.nodes.get(id); if (n) { n.x = x; n.y = y; n.vx = n.vy = 0; } }
+      for (const [id, [x, y]] of target) { const n = S.nodes.get(id); if (n) { n.x = x; n.y = y; } }
+      if (routes) { ROUTES = routes; ROUTE_GEN++; }
       S.tween = null; requestDraw(); return;
+    }
+    // a link's bends move with it; new ones start on the line between where its ends are now
+    const paths = [];
+    if (routes) {
+      const ends = new Map(V.edges.map(e => [e.id, e]));
+      for (const [id, to] of routes) {
+        let from = ROUTES.get(id);
+        if (!from || from.length !== to.length) {
+          const e = ends.get(id), s = e && S.nodes.get(e.source), t = e && S.nodes.get(e.target), m = to.length / 2;
+          from = to.slice();
+          if (s && t && Number.isFinite(s.x) && Number.isFinite(t.x))
+            for (let i = 0; i < m; i++) { const u = (i + 1) / (m + 1); from[2 * i] = s.x + (t.x - s.x) * u; from[2 * i + 1] = s.y + (t.y - s.y) * u; }
+        }
+        paths.push({id, from: from.slice(), to});
+      }
+      ROUTES = new Map(paths.map(p => [p.id, p.from.slice()])); ROUTE_GEN++;
     }
     const items = [];
     for (const [id, [x, y]] of target) {
@@ -903,53 +1474,72 @@
       if (!Number.isFinite(n.x)) { n.x = x; n.y = y; continue; }
       items.push({n, x0: n.x, y0: n.y, x1: x, y1: y});
     }
-    S.tween = {t0: performance.now(), dur: 420, items};
+    S.tween = {t0: performance.now(), dur: 420, items, paths};
     requestDraw();
   }
   function stepTween(now) {
     const tw = S.tween, p = Math.min(1, Math.max(0, (now - tw.t0) / tw.dur)), e = 1 - Math.pow(1 - p, 3);
     for (const it of tw.items) { it.n.x = it.x0 + (it.x1 - it.x0) * e; it.n.y = it.y0 + (it.y1 - it.y0) * e; }
+    for (const r of tw.paths) { const cur = ROUTES.get(r.id); if (cur) for (let i = 0; i < cur.length; i++) cur[i] = r.from[i] + (r.to[i] - r.from[i]) * e; }
+    if (tw.paths.length) ROUTE_GEN++;
     if (p >= 1) S.tween = null;
   }
-  function setLayout(mode) {
-    if (mode === S.layout || !S.ws) { S.layout = mode; markLayout(); return; }
-    if (mode === "struct") {
-      for (const n of S.nodes.values()) if (Number.isFinite(n.x)) n._free = {x: n.x, y: n.y};
-      S.layout = "struct";
-      rebuildView(true);
-    } else {
-      S.layout = "free"; S.tween = null;
-      for (const n of S.nodes.values()) {
-        if (n._free) { n.x = n._free.x; n.y = n._free.y; }
-        if (isTable(n) || n.kind === "schema" || n.kind === "missing" || n.kind === "external" || (n.kind === "item" && STORE_TYPES.has(n.type))) n.w = 0;
-      }
-      rebuildView(false); S.alpha = 0.3; requestDraw();
-    }
-    store.set("layout", S.layout); markLayout();
-    setTimeout(() => fit(true), mode === "struct" ? 460 : 60);
+  // where a lakehouse's column starts (its name, or the room for it), from the first item in it
+  function laneTop(lane) {
+    const a = S.nodes.get(lane.anchor);
+    if (!a) return NaN;
+    const pr = S.press, g = pr && pr.slot && [...pr.movers, ...pr.followers].find(m => m.m === a);   // being moved within the column
+    return (g ? g.oy : a.y) - a.h / 2 - lane.lead;
   }
-  function markLayout() {
-    for (const b of document.querySelectorAll("[data-layout]")) b.setAttribute("aria-pressed", String(b.dataset.layout === S.layout));
-    canvas.classList.toggle("struct", S.layout === "struct");
-    const hint = $("#mapHint");
-    if (hint) hint.textContent = S.layout === "struct"
-      ? "Drag to pan, drag items to move them (Re-layout tidies up). Shift+drag selects several. + on a lakehouse shows its datasets; right-click an item for more."
-      : "Drag to pan, drag items to move them. Shift+drag selects several, Shift+click adds or removes one. + on a lakehouse shows its datasets; right-click an item for more.";
+  // what a lakehouse's column holds on the map, in order: the lakehouse (not for a later column), its datasets, its folders
+  function laneParts(lane, f) {
+    const take = id => { const n = S.nodes.get(id); return !!n && V.vis.has(id) && f(n) === true; };
+    if (!lane.ghost && take(lane.id)) return true;
+    for (const id of lane.rows) if (take(id)) return true;
+    for (const sc of lane.sections) if (sc.node && take(sc.node)) return true;
+    return false;
+  }
+  // the box around a lakehouse's column; a later column's name on top (pill). Worked out once per drawn frame.
+  function laneBox(lane) {
+    if (DRAWING && lane._boxAt === FRAME) return lane._box;
+    const box = laneBoxNow(lane);
+    if (DRAWING) { lane._boxAt = FRAME; lane._box = box; }
+    return box;
+  }
+  function laneBoxNow(lane) {
+    const head = S.nodes.get(lane.id);
+    if (!head || !V.vis.has(lane.id)) return null;
+    let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    laneParts(lane, n => { x0 = Math.min(x0, n.x - n.w / 2); x1 = Math.max(x1, n.x + n.w / 2); y1 = Math.max(y1, n.y + n.h / 2); });
+    if (x0 === Infinity) return null;
+    if (lane.ghost) { x0 -= 10; x1 += 10; }                     // as wide as the lakehouse's own name
+    const y0 = lane.ghost ? laneTop(lane) : head.y - head.h / 2;
+    return {head, x0, x1, y0, y1, pill: lane.ghost ? {x0, x1, y0, y1: y0 + 24} : null};
   }
   function drawLanes(act) {
     for (const lane of LANES) {
-      const head = S.nodes.get(lane.id);
-      if (!head || !V.vis.has(lane.id)) continue;
-      const parts = [head, ...lane.rows.map(id => S.nodes.get(id)), ...lane.sections.filter(sc => sc.node).map(sc => S.nodes.get(sc.node))]
-        .filter(n => n && V.vis.has(n.id));
-      let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const n of parts) { x0 = Math.min(x0, n.x - n.w / 2); x1 = Math.max(x1, n.x + n.w / 2); y1 = Math.max(y1, n.y + n.h / 2); }
-      const y0 = head.y - head.h / 2, col = lakeColor(head), lit = !act || parts.some(n => act.has(n.id));
+      const box = laneBox(lane);
+      if (!box) continue;
+      const {head, x0, x1, y0, y1} = box, col = lakeColor(head), lit = !act || laneParts(lane, n => act.has(n.id));
+      lane.lit = lit;
+      if (!inSeen(x0 - 12, y0 - 12, x1 + 12, y1 + 14)) continue;
       ctx.beginPath(); rr(x0 - 12, y0 - 12, x1 - x0 + 24, y1 - y0 + 26, 10);
       ctx.fillStyle = rgba(col, S.opts.areas ? (lit ? C.areaFill : C.areaFill * 0.35) : 0.02); ctx.fill();
       ctx.lineWidth = 1.2; ctx.strokeStyle = rgba(col, lit ? 0.6 : 0.2); ctx.stroke();
+      if (lane.ghost) {                                            // a later column of the lakehouse: its name again on top
+        const on = S.hover === head.id || isSel(head.id);
+        ctx.globalAlpha = lit ? 1 : 0.35;
+        ctx.beginPath(); rr(x0, y0, x1 - x0, 24, 12);
+        fillTinted(col, 0.16);
+        ctx.lineWidth = on ? 2 : 1.1; ctx.strokeStyle = on ? C.read : rgba(col, 0.9); ctx.stroke();
+        if (S.view.k >= 0.5) {
+          ctx.font = F.pill; ctx.fillStyle = C.ink2; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillText(fitText(head.label, x1 - x0 - 24, F.pill), (x0 + x1) / 2, y0 + 12.5);
+        }
+        ctx.globalAlpha = 1;
+      }
       if (S.view.k >= 0.42) {
-        ctx.font = `600 11px ${FONT}`; ctx.fillStyle = C.ink2; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.font = F.head; ctx.fillStyle = C.ink2; ctx.textAlign = "left"; ctx.textBaseline = "middle";
         for (const sc of lane.sections) {
           const f = sc.first && S.nodes.get(sc.first);
           if (f && V.vis.has(f.id)) ctx.fillText(sc.label, f.x - f.w / 2 + 2, f.y - f.h / 2 - 9);
@@ -959,48 +1549,90 @@
   }
 
   // ============================================================ drawing
+  // Only what shows in the window is drawn (SEEN, in map coordinates, with room for halos and badges),
+  // and what doesn't change between frames is kept: text widths, shortened names, colours, link shapes.
   const canvas = $("#sheet"), ctx = canvas.getContext("2d");
   let W = 0, H = 0, DPR = 1, frameReq = 0;
-  const measureCache = new Map();
-  const F = {item: () => `500 12.5px ${FONT}`, lake: () => `600 13.5px ${FONT}`, small: () => `500 11.5px ${FONT}`,
-    group: () => `600 12.5px ${FONT}`, tiny: () => `400 10.5px ${FONT}`};
+  let FRAME = 0, DRAWING = false, BUSY_SHOWN = false;      // BUSY_SHOWN: an item being read is in sight (its outline moves)
+  const SEEN = {x0: 0, y0: 0, x1: 0, y1: 0};
+  const inSeen = (x0, y0, x1, y1) => x1 >= SEEN.x0 && x0 <= SEEN.x1 && y1 >= SEEN.y0 && y0 <= SEEN.y1;
+  const NODASH = [], DASH_UNREAD = [5, 4], DASH_OUTSIDE = [2, 3], DASH_MISSING = [4, 3];
+  // the dash pattern the canvas has while items are drawn: each item starts and ends with none, so most never set one
+  let nodeDash = NODASH;
+  function dashTo(d) { if (d !== nodeDash) { ctx.setLineDash(d); nodeDash = d; } }
+  const measureCache = new Map();     // font -> text -> width
   function measure(text, font) {
-    const key = font + "\u0000" + text;
-    let w = measureCache.get(key);
-    if (w === undefined) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.font = font; w = ctx.measureText(text).width; ctx.restore(); measureCache.set(key, w); }
+    let byText = measureCache.get(font);
+    if (!byText) measureCache.set(font, byText = new Map());
+    let w = byText.get(text);
+    if (w === undefined) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.font = font; w = ctx.measureText(text).width; ctx.restore(); byText.set(text, w); }
     return w;
   }
+  const fitCache = new Map();         // font -> text -> [room, the text shortened to fit it]
   function fitText(text, max, font) {
     text = String(text);
-    if (measure(text, font) <= max) return text;
-    let lo = 0, hi = text.length;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (measure(text.slice(0, mid) + "…", font) <= max) lo = mid; else hi = mid - 1; }
-    return text.slice(0, Math.max(1, lo)) + "…";
+    let byText = fitCache.get(font);
+    if (!byText) fitCache.set(font, byText = new Map());
+    const hit = byText.get(text);
+    if (hit && hit[0] === max) return hit[1];
+    let out = text;
+    if (measure(text, font) > max) {
+      let lo = 0, hi = text.length;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (measure(text.slice(0, mid) + "…", font) <= max) lo = mid; else hi = mid - 1; }
+      out = text.slice(0, Math.max(1, lo)) + "…";
+    }
+    if (byText.size > 5000) byText.clear();
+    byText.set(text, [max, out]);
+    return out;
   }
   const groupCount = n => String(n.members.length);
   function size(n) {
-    if (n.kind === "group") { n.h = 28; n.w = clamp(measure(n.label, F.group()) + measure(groupCount(n), F.group()) + 52, 100, 320); }
-    else if (n.kind === "schema") { n.h = 24; n.w = clamp(measure(n.label, F.small()) + 40, 70, 200); }
+    if (n.kind === "group") { n.h = 28; n.w = clamp(measure(n.label, F.group) + measure(groupCount(n), F.group) + 52, 100, 320); }
+    else if (n.kind === "schema") { n.h = 24; n.w = clamp(measure(n.label, F.small) + 40, 70, 200); }
     else if (n.kind === "table" || n.kind === "file") {
-      n.h = 24; n.w = clamp(measure(n.label, F.small()) + 32, 72, 230);
+      n.h = 24; n.w = clamp(measure(n.label, F.small) + 32, 72, 230);
       n._cols = n.kind === "table" && S.colsOnMap.has(n.id) ? mapCols(n) : null;      // its columns, shown on the map
       if (n._cols) {
         const rows = Math.max(1, Math.min(n._cols.length, COLS_MAX) + (n._cols.length > COLS_MAX ? 1 : 0));
         n.h = 30 + rows * 15;
-        n.w = clamp(Math.max(n.w, ...n._cols.slice(0, COLS_MAX).map(c => measure(c.name, F.small()) + measure(c.type, F.tiny()) + 44)), 160, 340);
+        n.w = clamp(Math.max(n.w, ...n._cols.slice(0, COLS_MAX).map(c => measure(c.name, F.small) + measure(c.type, F.tiny) + 44)), 160, 340);
       }
     }
-    else if (n.kind === "item" && n.type === "Lakehouse") { n.h = 44; n.w = clamp(measure(n.label, F.lake()) + 70, 150, 290); }
-    else { n.h = twoLine(n) ? 40 : 34; n.w = clamp(Math.max(measure(n.label, F.item()), twoLine(n) ? measure(subLine(n), F.tiny()) : 0) + (n.type === "Warehouse" ? 66 : 46), 120, 280); }
+    else if (n.kind === "item" && n.type === "Lakehouse") { n.h = 44; n.w = clamp(measure(n.label, F.lake) + 70, 150, 290); }
+    else { n.h = twoLine(n) ? 40 : 34; n.w = clamp(Math.max(measure(n.label, F.item), twoLine(n) ? measure(subLine(n), F.tiny) : 0) + (n.type === "Warehouse" ? 66 : 46), 120, 280); }
   }
   const twoLine = n => !!(n.external || n.kind === "external" || n.kind === "missing");
   const subLine = n => n.external ? `in ${n.workspaceName || "another workspace"}` : n.kind === "missing" ? "not found" : "outside Fabric";
+  // a rounded rectangle on the current path (the canvas's own roundRect where it has one: one call instead of ten)
+  const ROUND_RECT = typeof ctx.roundRect === "function";
   function rr(x, y, w, h, r) {
     r = Math.min(r, w / 2, h / 2);
+    if (ROUND_RECT && r >= 0) { ctx.roundRect(x, y, w, h, r); return; }
     ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
     ctx.lineTo(x + w, y + h - r); ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
     ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
     ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r); ctx.closePath();
+  }
+  // a card tinted with a colour: the card and the tint mixed into one colour, so it takes one fill instead of two
+  const mixCache = new Map();         // colour -> tint -> the card with that tint (cleared when the theme changes)
+  function mixHex(col, a) {
+    let byA = mixCache.get(col);
+    if (!byA) { if (mixCache.size > 256) mixCache.clear(); mixCache.set(col, byA = new Map()); }
+    let out = byA.get(a);
+    if (out === undefined) {
+      const p = /^#([0-9a-f]{6})$/i.exec(String(C.card).trim()), q = /^#([0-9a-f]{6})$/i.exec(String(col).trim());
+      if (p && q) {
+        const u = parseInt(p[1], 16), v = parseInt(q[1], 16), ch = s => Math.round((u >> s & 255) * (1 - a) + (v >> s & 255) * a);
+        out = "#" + ((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1);
+      } else out = null;
+      if (byA.size < 64) byA.set(a, out);
+    }
+    return out;
+  }
+  function fillTinted(col, a) {
+    const m = mixHex(col, a);
+    if (m) { ctx.fillStyle = m; ctx.fill(); return; }
+    ctx.fillStyle = C.card; ctx.fill(); ctx.fillStyle = rgba(col, a); ctx.fill();
   }
   function resize() {
     const r = canvas.getBoundingClientRect();
@@ -1009,13 +1641,13 @@
     requestDraw();
   }
   function requestDraw() { if (!frameReq) frameReq = requestAnimationFrame(frame); }
+  const reading = () => { for (const v of S.busy.values()) if (v === "reading") return true; return false; };
   function frame(t) {
     frameReq = 0;
+    if (glide) stepGlide(t);
     if (S.tween) stepTween(t);
-    if (S.alpha > 0.004) { tick(); tick(); }
     draw(t);
-    const scanning = [...S.busy.values()].some(v => v === "reading");
-    if (S.alpha > 0.004 || S.tween || (scanning && !REDUCED)) requestDraw();
+    if (S.tween || glide || (BUSY_SHOWN && !REDUCED && reading())) requestDraw();
   }
   function draw(t = performance.now()) {
     const {x: ox, y: oy, k} = S.view;
@@ -1030,11 +1662,19 @@
       ctx.stroke();
     }
     if (!S.ws) return;
+    const m = 40 + 8 / k;                                    // room for halos, pins and badges around an item
+    SEEN.x0 = -ox / k - m; SEEN.y0 = -oy / k - m; SEEN.x1 = (W - ox) / k + m; SEEN.y1 = (H - oy) / k + m;
+    FRAME++; DRAWING = true; BUSY_SHOWN = false;
+    try { drawMap(t, k, ox, oy); } finally { DRAWING = false; }
+  }
+  function drawMap(t, k, ox, oy) {
     ctx.setTransform(DPR * k, 0, 0, DPR * k, DPR * ox, DPR * oy);
     const act = S.active;
-    if (S.layout === "struct") drawLanes(act); else if (S.opts.areas) drawAreas(act);
+    drawLanes(act);
+    edgeDash = null;
     for (const e of V.edges) drawEdge(e, act, k);
-    for (const n of V.nodes) drawNode(n, act, k, t);
+    ctx.setLineDash(NODASH); nodeDash = NODASH;
+    for (const n of V.nodes) if (inSeen(n.x - n.w / 2, n.y - n.h / 2, n.x + n.w / 2, n.y + n.h / 2)) drawNode(n, act, k, t);
     if (k < 0.5) farLabels(act, k);
     drawBadge(k);
     const pr = S.press;
@@ -1065,107 +1705,141 @@
   }
   // Zoomed out, the names inside the boxes are too small to read: write the ones that matter
   // (the highlighted chain, lakehouses, groups, the hovered item) above their boxes at a readable size.
+  // A name that would overlap one already written is left out; a grid of written names finds those quickly.
   function farLabels(act, k) {
-    const size = 11.5 / k, placed = [];
+    const size = 11.5 / k, cell = 128 / k, grid = new Map();
     ctx.font = `600 ${size}px ${FONT}`; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
     ctx.lineJoin = "round"; ctx.lineWidth = 4 / k; ctx.strokeStyle = C.sheet;
     const want = n => n.id === S.hover || n.id === S.sel || (act ? act.has(n.id) && n.kind !== "group" :
       n.kind === "group" || n.kind === "schema" || (n.kind === "item" && holdsData(n.type)) || n.kind === "missing");
-    const list = V.nodes.filter(want).sort((a, b) => (b.id === S.sel) - (a.id === S.sel) || (a.kind === "table") - (b.kind === "table"));
-    for (const n of list) {
+    const list = [];
+    const add = n => {
       const text = n.kind === "group" ? `${n.label} ${n.members.length}` : n.label;
-      const w = measure(text, `600 11.5px ${FONT}`) / k, x = n.x, y = n.y - n.h / 2 - 3 / k;
-      const box = [x - w / 2, y - size, x + w / 2, y];
-      if (n.id !== S.sel && placed.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3])) continue;
-      placed.push(box);
-      ctx.strokeText(text, x, y); ctx.fillStyle = n.kind === "missing" ? C.error : C.ink; ctx.fillText(text, x, y);
+      const w = measure(text, F.far) / k, y = n.y - n.h / 2 - 3 / k, box = [n.x - w / 2, y - size, n.x + w / 2, y];
+      if (inSeen(box[0], box[1], box[2], box[3])) list.push({n, text, y, box});
+    };
+    for (const n of V.nodes) if (want(n)) add(n);
+    list.sort((a, b) => (b.n.id === S.sel) - (a.n.id === S.sel) || (a.n.kind === "table") - (b.n.kind === "table"));
+    for (const lane of LANES) {                   // a lakehouse's later columns carry its name too
+      const box = lane.ghost && laneBox(lane), p = box && box.pill;
+      if (p && (act ? lane.lit && act.has(box.head.id) : true))
+        add({id: lane.key, kind: "item", type: box.head.type, label: box.head.label, x: (p.x0 + p.x1) / 2, y: p.y0 + 12, w: p.x1 - p.x0, h: 24});
+    }
+    const cells = (b, f) => {
+      const cx1 = Math.floor(b[2] / cell), cy1 = Math.floor(b[3] / cell);
+      for (let cx = Math.floor(b[0] / cell); cx <= cx1; cx++) for (let cy = Math.floor(b[1] / cell); cy <= cy1; cy++) if (f(cx * 65536 + cy)) return true;
+      return false;
+    };
+    const taken = box => cells(box, key => { const l = grid.get(key); return !!l && l.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3]); });
+    for (const {n, text, y, box} of list) {
+      if (n.id !== S.sel && taken(box)) continue;
+      cells(box, key => { let l = grid.get(key); if (!l) grid.set(key, l = []); l.push(box); return false; });
+      ctx.strokeText(text, n.x, y); ctx.fillStyle = n.kind === "missing" ? C.error : C.ink; ctx.fillText(text, n.x, y);
     }
   }
-  function outline(n, pad, out) {
-    const hw = n.w / 2 + pad, hh = n.h / 2 + pad, r = Math.min(pad + 4, hh);
-    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-      const cx = n.x + sx * (hw - r), cy = n.y + sy * (hh - r);
-      for (let i = 0; i <= 3; i++) { const a = Math.atan2(sy, sx) + (i - 1.5) * Math.PI / 6; out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); }
+  // a link's path: the start, then curves [c1x, c1y, c2x, c2y, x, y] and straight runs [x, y];
+  // how near a point comes to it, measured at `per` points along each part
+  function nearness(g, per, x, y) {
+    let best = Infinity, px = g.sx, py = g.sy;
+    for (const sg of g.segs) {
+      const line = sg.length === 2;
+      for (let i = 1; i <= per; i++) {
+        const u = i / per, v = 1 - u;
+        const qx = line ? px + (sg[0] - px) * u : v * v * v * px + 3 * v * v * u * sg[0] + 3 * v * u * u * sg[2] + u * u * u * sg[4];
+        const qy = line ? py + (sg[1] - py) * u : v * v * v * py + 3 * v * v * u * sg[1] + 3 * v * u * u * sg[3] + u * u * u * sg[5];
+        const d = Math.hypot(qx - x, qy - y);
+        if (d < best) best = d;
+      }
+      px = sg[sg.length - 2]; py = sg[sg.length - 1];
     }
+    return best;
   }
-  function hull(pts) {
-    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    const lo = [], up = [];
-    for (const p of pts) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
-    for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
-    return lo.slice(0, -1).concat(up.slice(0, -1));
-  }
-  function drawAreas(act) {
-    const kids = new Map();
-    for (const n of V.nodes) if ((n.kind === "table" || n.kind === "file" || n.kind === "schema") && V.vis.has(n.parent)) {
-      let l = kids.get(n.parent); if (!l) kids.set(n.parent, l = []); l.push(n);
-    }
-    for (const [pid, list] of kids) {
-      const p = S.nodes.get(pid), col = lakeColor(p), pts = [];
-      for (const m of [p, ...list]) outline(m, 14, pts);
-      const h = hull(pts);
-      if (h.length < 3) continue;
-      const lit = !act || act.has(pid) || list.some(m => act.has(m.id));
-      ctx.beginPath(); h.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
-      ctx.fillStyle = rgba(col, lit ? C.areaFill : C.areaFill * 0.35); ctx.fill();
-      ctx.lineJoin = "round"; ctx.lineWidth = 1.2; ctx.strokeStyle = rgba(col, lit ? 0.55 : 0.15); ctx.stroke();
-    }
-  }
-  function clip(n, px, py) {
-    const dx = px - n.x, dy = py - n.y;
-    if (!dx && !dy) return [n.x, n.y];
-    const hw = n.w / 2 + 3, hh = n.h / 2 + 3;
-    const s = Math.min(Math.abs(hw / (dx || 1e-9)), Math.abs(hh / (dy || 1e-9)), 1);
-    return [n.x + dx * s, n.y + dy * s];
-  }
-  function curveAt(g, u) {
-    const v = 1 - u;
-    if (g.cubic) return [v * v * v * g.sx + 3 * v * v * u * g.c1x + 3 * v * u * u * g.c2x + u * u * u * g.tx,
-      v * v * v * g.sy + 3 * v * v * u * g.c1y + 3 * v * u * u * g.c2y + u * u * u * g.ty];
-    return [v * v * g.sx + 2 * v * u * g.cx + u * u * g.tx, v * v * g.sy + 2 * v * u * g.cy + u * u * g.ty];
+  // the middle of a link, for its count: halfway along a direct one, on the middle straight run of a long one
+  function midOf(g) {
+    const runs = [];
+    let px = g.sx, py = g.sy;
+    for (const sg of g.segs) { if (sg.length === 2) runs.push([(px + sg[0]) / 2, (py + sg[1]) / 2]); px = sg[sg.length - 2]; py = sg[sg.length - 1]; }
+    if (runs.length) return runs[(runs.length - 1) >> 1];
+    const sg = g.segs[0];
+    return [(g.sx + 3 * sg[0] + 3 * sg[2] + sg[4]) / 8, (g.sy + 3 * sg[1] + 3 * sg[3] + sg[5]) / 8];
   }
   const anchorY = n => n._cols ? n.y - n.h / 2 + 12 : n.y;
+  // links run from side to side: across the gap between two columns (one passing columns runs
+  // through the slot left for it in each), or looping out right within one
   function geom(e, s, t) {
-    if (S.layout === "struct") {
-      const gap = Math.abs(t.x - s.x) - (s.w + t.w) / 2, sy = anchorY(s), ty = anchorY(t);
-      if (gap > 8) {
-        const dir = t.x > s.x ? 1 : -1, sx = s.x + dir * s.w / 2, tx = t.x - dir * t.w / 2, d = Math.max(30, Math.abs(tx - sx) * 0.45) * dir;
-        return {cubic: true, sx, sy, c1x: sx + d, c1y: sy, c2x: tx - d, c2y: ty, tx, ty, cx: tx - d, cy: ty};
-      }
-      const sx = s.x + s.w / 2, tx = t.x + t.w / 2, d = 46 + Math.abs(ty - sy) * 0.12;     // same column: loop out right
-      return {cubic: true, sx, sy, c1x: sx + d, c1y: sy, c2x: tx + d, c2y: ty, tx, ty, cx: tx + d, cy: ty};
+    const gap = Math.abs(t.x - s.x) - (s.w + t.w) / 2, sy = anchorY(s), ty = anchorY(t);
+    if (gap > 8) {
+      const dir = t.x > s.x ? 1 : -1, sx = s.x + dir * s.w / 2, tx = t.x - dir * t.w / 2, segs = [];
+      let r = ROUTES.get(e.id), px = sx, py = sy;
+      if (r && !((r[0] - sx) * dir > 0 && (tx - r[r.length - 2]) * dir > 0)) r = null;      // its ends were moved past it
+      const curve = (x, y) => { const d = Math.max(30, Math.abs(x - px) * 0.45) * dir; segs.push([px + d, py, x - d, y, x, y]); px = x; py = y; };
+      if (r) for (let i = 0; i + 3 < r.length; i += 4) { curve(r[i], r[i + 1]); segs.push([r[i + 2], r[i + 3]]); px = r[i + 2]; py = r[i + 3]; }
+      curve(tx, ty);
+      return {sx, sy, segs, tx, ty};
     }
-    const dx = t.x - s.x, dy = t.y - s.y, len = Math.hypot(dx, dy) || 1, off = e.curve || 0;
-    const cx = (s.x + t.x) / 2 - dy / len * off, cy = (s.y + t.y) / 2 + dx / len * off;
-    const [sx, sy] = clip(s, cx, cy), [tx, ty] = clip(t, cx, cy);
-    return {sx, sy, cx, cy, tx, ty};
+    const sx = s.x + s.w / 2, tx = t.x + t.w / 2, d = 46 + Math.abs(ty - sy) * 0.12;
+    return {sx, sy, segs: [[sx + d, sy, tx + d, ty, tx, ty]], tx, ty};
+  }
+  // A link's shape is kept until one of its ends moves or changes size, or the routes change (ROUTE_GEN).
+  // Its box (x0..x1, y0..y1) holds all of it: a curve stays inside its control points.
+  function shapeOf(e, s, t) {
+    let c = e._shape;
+    const sc = !!s._cols, tc = !!t._cols;
+    if (c && c.gen === ROUTE_GEN && c.sx === s.x && c.sy === s.y && c.sw === s.w && c.sh === s.h && c.sc === sc &&
+        c.tx === t.x && c.ty === t.y && c.tw === t.w && c.th === t.h && c.tc === tc) return c.g;
+    const g = geom(e, s, t);
+    let x0 = Math.min(g.sx, g.tx), x1 = Math.max(g.sx, g.tx), y0 = Math.min(g.sy, g.ty), y1 = Math.max(g.sy, g.ty);
+    for (const sg of g.segs) for (let i = 0; i < sg.length; i += 2) {
+      const x = sg[i], y = sg[i + 1];
+      if (x < x0) x0 = x; else if (x > x1) x1 = x;
+      if (y < y0) y0 = y; else if (y > y1) y1 = y;
+    }
+    Object.assign(g, {x0, y0, x1, y1, mid: null, path: null, drawn: false, tip: null, tipSz: 0, tipLast: 0});
+    if (!c) c = e._shape = {};
+    Object.assign(c, {gen: ROUTE_GEN, sx: s.x, sy: s.y, sw: s.w, sh: s.h, sc, tx: t.x, ty: t.y, tw: t.w, th: t.h, tc, g});
+    return g;
+  }
+  let edgeDash = null;                // the dash pattern the canvas has while the links are drawn
+  // a link's line and its arrowhead, onto the canvas's path or a Path2D kept for the next frames
+  function traceLink(q, g) {
+    q.moveTo(g.sx, g.sy);
+    for (const sg of g.segs) if (sg.length === 2) q.lineTo(sg[0], sg[1]); else q.bezierCurveTo(sg[0], sg[1], sg[2], sg[3], sg[4], sg[5]);
+  }
+  function traceTip(q, g, sz) {
+    const last = g.segs[g.segs.length - 1], ang = Math.atan2(g.ty - last[3], g.tx - last[2]);
+    q.moveTo(g.tx, g.ty);
+    q.lineTo(g.tx - sz * Math.cos(ang - 0.42), g.ty - sz * Math.sin(ang - 0.42));
+    q.lineTo(g.tx - sz * Math.cos(ang + 0.42), g.ty - sz * Math.sin(ang + 0.42));
+    q.closePath();
   }
   function drawEdge(e, act, k) {
     const s = S.nodes.get(e.source), t = S.nodes.get(e.target);
-    if (!s || !t) return;
-    const st = EDGE[e.kind] || EDGE.references;
+    if (!s || !t || e.kind === "structure") return;      // a lakehouse's folders and tables sit in its column
+    const g = shapeOf(e, s, t);
+    if (!inSeen(g.x0, g.y0, g.x1, g.y1)) return;
+    const st = EDGE[e.kind] || EDGE.references, dash = st.dash.length ? st.dash : NODASH;
     const on = !act || (act.has(s.id) && act.has(t.id));
     const sel = S.selEdge === e.id, hov = S.hoverEdge === e.id;
-    ctx.globalAlpha = on ? (e.kind === "structure" ? (act ? 0.3 : 0.6) : st.settings && !sel && !hov ? (act ? 0.75 : 0.45) : 1) : 0.07;
-    const g = geom(e, s, t), color = C[st.color] || C.muted;
-    if (S.layout === "struct" && e.kind === "structure") { ctx.globalAlpha = 1; return; }
-    ctx.beginPath(); ctx.moveTo(g.sx, g.sy);
-    if (g.cubic) ctx.bezierCurveTo(g.c1x, g.c1y, g.c2x, g.c2y, g.tx, g.ty); else ctx.quadraticCurveTo(g.cx, g.cy, g.tx, g.ty);
+    ctx.globalAlpha = on ? (st.settings && !sel && !hov ? (act ? 0.75 : 0.45) : 1) : 0.07;
+    const color = C[st.color] || C.muted;
+    // the path is kept (Path2D) once the link is drawn the same way twice; while it moves it is drawn directly
+    if (!g.path && g.drawn) traceLink(g.path = new Path2D(), g);
     ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(st.w * (sel || hov ? 2.1 : act && on && e.kind !== "structure" ? 1.35 : 1), 0.9 / k);
-    ctx.setLineDash(st.dash); ctx.stroke(); ctx.setLineDash([]);
+    ctx.lineWidth = Math.max(st.w * (sel || hov ? 2.1 : act && on ? 1.35 : 1), 0.9 / k);
+    if (edgeDash !== dash) { ctx.setLineDash(dash); edgeDash = dash; }
+    if (g.path) ctx.stroke(g.path); else { ctx.beginPath(); traceLink(ctx, g); ctx.stroke(); g.drawn = true; }
     if (st.arrow) {
-      const ang = Math.atan2(g.ty - g.cy, g.tx - g.cx), sz = Math.max(8, 6 / k);
-      ctx.beginPath(); ctx.moveTo(g.tx, g.ty);
-      ctx.lineTo(g.tx - sz * Math.cos(ang - 0.42), g.ty - sz * Math.sin(ang - 0.42));
-      ctx.lineTo(g.tx - sz * Math.cos(ang + 0.42), g.ty - sz * Math.sin(ang + 0.42));
-      ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+      const sz = Math.max(8, 6 / k);
+      ctx.fillStyle = color;
+      if (g.tip && g.tipSz === sz) ctx.fill(g.tip);
+      else if (g.tipLast === sz) { traceTip(g.tip = new Path2D(), g, sz); g.tipSz = sz; ctx.fill(g.tip); }
+      else { ctx.beginPath(); traceTip(ctx, g, sz); ctx.fill(); g.tipLast = sz; }      // zooming: its size changes every frame
     }
     if (e.members.length > 1 && k > 0.45 && on) {
-      const [mx, my] = curveAt(g, 0.5);
+      const [mx, my] = g.mid || (g.mid = midOf(g));
       const label = String(e.members.length);
-      ctx.font = F.tiny(); const w = measure(label, F.tiny()) + 8;
+      if (edgeDash !== NODASH) { ctx.setLineDash(NODASH); edgeDash = NODASH; }
+      ctx.font = F.tiny; const w = measure(label, F.tiny) + 8;
       ctx.beginPath(); rr(mx - w / 2, my - 7, w, 14, 7); ctx.fillStyle = C.card; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = color; ctx.stroke();
       ctx.fillStyle = color; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(label, mx, my + 0.5);
     }
@@ -1181,7 +1855,7 @@
     return sc.status === "ok" ? "ok" : sc.status === "unsupported" ? "na" : "err";
   }
   function glyph(type, x, y, color) {
-    ctx.save(); ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.3; ctx.beginPath();
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.3; ctx.beginPath();     // what it sets is set again before use
     switch (type) {
       case "Notebook": rr(x - 5, y - 6.5, 10, 13, 1.5); ctx.moveTo(x - 2.5, y - 2.5); ctx.lineTo(x + 2.5, y - 2.5); ctx.moveTo(x - 2.5, y + 0.5); ctx.lineTo(x + 2.5, y + 0.5); ctx.moveTo(x - 2.5, y + 3.5); ctx.lineTo(x + 1, y + 3.5); ctx.stroke(); break;
       case "DataPipeline": ctx.arc(x - 5, y, 2.3, 0, 7); ctx.moveTo(x + 7.3, y); ctx.arc(x + 5, y, 2.3, 0, 7); ctx.moveTo(x - 2.5, y); ctx.lineTo(x + 2.7, y); ctx.stroke(); break;
@@ -1195,7 +1869,6 @@
       case "External": ctx.arc(x, y, 6, 0, 7); ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.moveTo(x, y - 6); ctx.bezierCurveTo(x + 4, y - 3, x + 4, y + 3, x, y + 6); ctx.bezierCurveTo(x - 4, y + 3, x - 4, y - 3, x, y - 6); ctx.stroke(); break;
       default: ctx.arc(x, y, 4.5, 0, 7); ctx.stroke();
     }
-    ctx.restore();
   }
   function drawNode(n, act, k, t) {
     const dim = act && !act.has(n.id);
@@ -1205,12 +1878,12 @@
     const pinned = S.pinned === n.id;
     if (S.flash && S.flash.id === n.id) {                     // just found: an expanding ring
       const p = Math.min(1, (performance.now() - S.flash.t0) / 1400), g = 6 + 22 * p;
-      ctx.save(); ctx.globalAlpha = 1 - p; ctx.setLineDash([]); ctx.lineWidth = 3; ctx.strokeStyle = C.read;
+      ctx.save(); ctx.globalAlpha = 1 - p; ctx.setLineDash(NODASH); ctx.lineWidth = 3; ctx.strokeStyle = C.read;
       ctx.beginPath(); rr(x - g, y - g, n.w + 2 * g, n.h + 2 * g, 8 + g); ctx.stroke(); ctx.restore();
     }
     if (pinned) {
       ctx.beginPath(); rr(x - 9, y - 9, n.w + 18, n.h + 18, n.kind === "group" || (n.type === "Lakehouse" && n.kind === "item") ? (n.h + 18) / 2 : 10);
-      ctx.setLineDash([]); ctx.lineWidth = 2.5; ctx.strokeStyle = C.ink; ctx.stroke();
+      ctx.lineWidth = 2.5; ctx.strokeStyle = C.ink; ctx.stroke();
     }
     if (selected || hovered) {
       ctx.beginPath(); rr(x - 5, y - 5, n.w + 10, n.h + 10, n.kind === "group" || (n.type === "Lakehouse" && n.kind === "item") ? (n.h + 10) / 2 : 7);
@@ -1218,17 +1891,18 @@
       if (selected) { ctx.lineWidth = 2; ctx.strokeStyle = C.read; ctx.stroke(); }
     }
     const dashed = st === "none" || st === "busy";
-    ctx.setLineDash(dashed ? [5, 4] : st === "ext" || n.kind === "external" ? [2, 3] : n.kind === "missing" ? [4, 3] : []);
+    dashTo(dashed ? DASH_UNREAD : st === "ext" || n.kind === "external" ? DASH_OUTSIDE : n.kind === "missing" ? DASH_MISSING : NODASH);
     ctx.lineDashOffset = st === "busy" && !REDUCED ? -((t / 45) % 9) : 0;
+    if (st === "busy") BUSY_SHOWN = true;
     if (n.kind === "group") {
       ctx.beginPath(); rr(x, y, n.w, n.h, n.h / 2);
-      ctx.fillStyle = C.sheet; ctx.fill(); ctx.setLineDash([]); ctx.lineWidth = 1.2; ctx.strokeStyle = C.ink2; ctx.stroke();
+      ctx.fillStyle = C.sheet; ctx.fill(); dashTo(NODASH); ctx.lineWidth = 1.2; ctx.strokeStyle = C.ink2; ctx.stroke();
       const open = groupAllOn(n);
-      ctx.font = F.group(); ctx.fillStyle = C.ink; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-      const label = fitText(n.label, n.w - 46 - measure(groupCount(n), F.group()), F.group());
+      ctx.font = F.group; ctx.fillStyle = C.ink; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      const label = fitText(n.label, n.w - 46 - measure(groupCount(n), F.group), F.group);
       if (k >= 0.5) {
         ctx.fillText(label, x + 13, n.y + 0.5);
-        ctx.fillStyle = C.muted; ctx.fillText(groupCount(n), x + 19 + measure(label, F.group()), n.y + 0.5);
+        ctx.fillStyle = C.muted; ctx.fillText(groupCount(n), x + 19 + measure(label, F.group), n.y + 0.5);
       }
       ctx.strokeStyle = C.ink2; ctx.lineWidth = 1.4; ctx.beginPath();
       ctx.moveTo(x + n.w - 18, n.y); ctx.lineTo(x + n.w - 10, n.y);
@@ -1237,43 +1911,39 @@
     } else if (n.kind === "item" && n.type === "Lakehouse") {
       const col = lakeColor(n), r = n.h / 2;
       ctx.beginPath(); rr(x, y, n.w, n.h, r);
-      ctx.fillStyle = C.card; ctx.fill(); ctx.fillStyle = rgba(col, 0.24); ctx.fill();
-      ctx.lineWidth = 1.5; ctx.strokeStyle = st === "err" ? C.error : C.ink; ctx.stroke(); ctx.setLineDash([]);
+      fillTinted(col, 0.24);
+      ctx.lineWidth = 1.5; ctx.strokeStyle = st === "err" ? C.error : C.ink; ctx.stroke(); dashTo(NODASH);
       ctx.beginPath(); ctx.moveTo(x + r * 0.85, y + 3); ctx.lineTo(x + r * 0.85, y + n.h - 3);
       ctx.moveTo(x + n.w - r * 0.85, y + 3); ctx.lineTo(x + n.w - r * 0.85, y + n.h - 3);
       ctx.moveTo(x - 7, n.y); ctx.lineTo(x, n.y); ctx.moveTo(x + n.w, n.y); ctx.lineTo(x + n.w + 7, n.y);
       ctx.strokeStyle = rgba(C.ink, 0.5); ctx.lineWidth = 1; ctx.stroke();
-      ctx.font = F.lake(); ctx.fillStyle = C.ink; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      if (k >= 0.5) ctx.fillText(fitText(n.label, n.w - r * 2 - 8, F.lake()), n.x, n.y + 0.5);
+      ctx.font = F.lake; ctx.fillStyle = C.ink; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      if (k >= 0.5) ctx.fillText(fitText(n.label, n.w - r * 2 - 8, F.lake), n.x, n.y + 0.5);
       drawToggle(n);
     } else if (n.kind === "schema") {
       const col = lakeColor(S.nodes.get(n.parent));
       ctx.beginPath(); rr(x, y, n.w, n.h, 4);
-      ctx.fillStyle = C.card; ctx.fill(); ctx.fillStyle = rgba(col, 0.22); ctx.fill();
-      ctx.setLineDash([]); ctx.lineWidth = 1.2; ctx.strokeStyle = col; ctx.stroke();
-      ctx.font = `700 11px ${FONT}`; ctx.fillStyle = col; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      fillTinted(col, 0.22);
+      dashTo(NODASH); ctx.lineWidth = 1.2; ctx.strokeStyle = col; ctx.stroke();
+      ctx.font = F.mark; ctx.fillStyle = col; ctx.textAlign = "left"; ctx.textBaseline = "middle";
       if (n.sec === "files" || n.sec === "t:Tables") {
         ctx.beginPath(); ctx.moveTo(x + 7, y + 7); ctx.lineTo(x + 11, y + 7); ctx.lineTo(x + 12.5, y + 8.5); ctx.lineTo(x + 19, y + 8.5);
         ctx.lineTo(x + 19, y + 17); ctx.lineTo(x + 7, y + 17); ctx.closePath(); ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke();
       } else ctx.fillText("{ }", x + 7, n.y + 0.5);
-      if (k >= 0.42) { ctx.font = F.small(); ctx.fillStyle = C.ink; ctx.fillText(fitText(n.label, n.w - 48, F.small()), x + 27, n.y + 0.5); }
+      if (k >= 0.42) { ctx.font = F.small; ctx.fillStyle = C.ink; ctx.fillText(fitText(n.label, n.w - 48, F.small), x + 27, n.y + 0.5); }
       drawToggle(n);
     } else if (n.kind === "table" || n.kind === "file") {
       const col = colorOf(n);
       const parentRead = S.scans.has((S.nodes.get(n.parent) || {}).itemId || "");
       ctx.beginPath(); rr(x, y, n.w, n.h, 3);
-      ctx.fillStyle = C.card; ctx.fill(); ctx.fillStyle = rgba(col, n.kind === "file" ? 0.07 : 0.13); ctx.fill();
-      ctx.setLineDash(n.kind === "table" && parentRead && !n.listed ? [4, 3] : []);
-      ctx.lineWidth = 1.1; ctx.strokeStyle = col; ctx.stroke(); ctx.setLineDash([]);
-      ctx.strokeStyle = col; ctx.lineWidth = 1.1; ctx.beginPath();
-      if (n.kind === "table") { ctx.rect(x + 7, y + 7, 10, 10); ctx.moveTo(x + 7, y + 10.5); ctx.lineTo(x + 17, y + 10.5); ctx.moveTo(x + 7, y + 14); ctx.lineTo(x + 17, y + 14); ctx.moveTo(x + 11, y + 10.5); ctx.lineTo(x + 11, y + 17); }
-      else { ctx.moveTo(x + 7, y + 8); ctx.lineTo(x + 11, y + 8); ctx.lineTo(x + 12.5, y + 9.5); ctx.lineTo(x + 18, y + 9.5); ctx.lineTo(x + 18, y + 17); ctx.lineTo(x + 7, y + 17); ctx.closePath(); }
-      ctx.stroke();
+      fillTinted(col, n.kind === "file" ? 0.07 : 0.13);
+      dashTo(n.kind === "table" && parentRead && !n.listed ? DASH_MISSING : NODASH);
+      ctx.lineWidth = 1.1; ctx.strokeStyle = col; ctx.stroke(); dashTo(NODASH);
+      strokeRowIcon(n, x, y);
       if (k >= 0.42) {
-        ctx.font = F.small(); ctx.fillStyle = C.ink; ctx.textAlign = "left"; ctx.textBaseline = "middle";
-        const underFolder = S.layout === "struct" || (n.schemaNode && V.vis.has(n.schemaNode));
-        const shown = underFolder && n.kind === "file" ? n.label.replace(/^Files\//, "") : underFolder && n.kind === "table" && n.schema ? n.table : n.label;
-        ctx.fillText(fitText(shown, n.w - 30, F.small()), x + 23, (n._cols ? y + 12 : n.y) + 0.5);
+        ctx.font = F.small; ctx.fillStyle = C.ink; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        const shown = n.kind === "file" ? n.label.replace(/^Files\//, "") : n.kind === "table" && n.schema ? n.table : n.label;   // under its folder heading
+        ctx.fillText(fitText(shown, n.w - 30, F.small), x + 23, (n._cols ? y + 12 : n.y) + 0.5);
         if (n._cols) drawCols(n, x, y, col);
       }
     } else {
@@ -1281,24 +1951,39 @@
       ctx.fillStyle = C.card; ctx.fill();
       ctx.lineWidth = 1.25;
       ctx.strokeStyle = st === "err" || n.kind === "missing" ? C.error : st === "na" ? C.muted : C.ink;
-      ctx.stroke(); ctx.setLineDash([]);
+      ctx.stroke(); dashTo(NODASH);
       const gtype = n.kind === "external" ? "External" : n.type;
       glyph(gtype, x + 15, n.y, n.kind === "missing" ? C.error : colorOf(n));
-      ctx.font = F.item(); ctx.fillStyle = st === "na" ? C.ink2 : C.ink; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.font = F.item; ctx.fillStyle = st === "na" ? C.ink2 : C.ink; ctx.textAlign = "left"; ctx.textBaseline = "middle";
       const room = n.type === "Warehouse" ? 58 : 38;             // a warehouse keeps room for its + / −
       if (k < 0.42) { /* the far label carries the name */ } else if (twoLine(n)) {
-        ctx.fillText(fitText(n.label, n.w - room, F.item()), x + 28, n.y - 6);
-        ctx.font = F.tiny(); ctx.fillStyle = n.kind === "missing" ? C.error : C.muted;
-        ctx.fillText(fitText(subLine(n), n.w - room, F.tiny()), x + 28, n.y + 8);
-      } else ctx.fillText(fitText(n.label, n.w - room, F.item()), x + 28, n.y + 0.5);
+        ctx.fillText(fitText(n.label, n.w - room, F.item), x + 28, n.y - 6);
+        ctx.font = F.tiny; ctx.fillStyle = n.kind === "missing" ? C.error : C.muted;
+        ctx.fillText(fitText(subLine(n), n.w - room, F.tiny), x + 28, n.y + 8);
+      } else ctx.fillText(fitText(n.label, n.w - room, F.item), x + 28, n.y + 0.5);
       if (n.kind === "item" && n.type === "Warehouse") drawToggle(n);
       if (st === "err") {
         ctx.beginPath(); ctx.arc(x + n.w - 2, y + 2, 7, 0, 7); ctx.fillStyle = C.error; ctx.fill();
-        ctx.fillStyle = C.card; ctx.font = `700 10px ${FONT}`; ctx.textAlign = "center"; ctx.fillText("!", x + n.w - 2, y + 2.5);
+        ctx.fillStyle = C.card; ctx.font = F.badge; ctx.textAlign = "center"; ctx.fillText("!", x + n.w - 2, y + 2.5);
       }
     }
     if (pinned) drawPin(x - 7, y - 7);
-    ctx.setLineDash([]); ctx.lineDashOffset = 0; ctx.globalAlpha = 1;
+    dashTo(NODASH); ctx.lineDashOffset = 0; ctx.globalAlpha = 1;
+  }
+  // the table or folder sign at the left of a dataset; kept (Path2D) once the dataset is drawn twice in the same place
+  function traceRowIcon(q, kind, x, y) {
+    if (kind === "table") { q.rect(x + 7, y + 7, 10, 10); q.moveTo(x + 7, y + 10.5); q.lineTo(x + 17, y + 10.5); q.moveTo(x + 7, y + 14); q.lineTo(x + 17, y + 14); q.moveTo(x + 11, y + 10.5); q.lineTo(x + 11, y + 17); }
+    else { q.moveTo(x + 7, y + 8); q.lineTo(x + 11, y + 8); q.lineTo(x + 12.5, y + 9.5); q.lineTo(x + 18, y + 9.5); q.lineTo(x + 18, y + 17); q.lineTo(x + 7, y + 17); q.closePath(); }
+  }
+  function strokeRowIcon(n, x, y) {
+    let c = n._icon;
+    if (c && c.x === x && c.y === y && c.kind === n.kind) {
+      if (!c.path) traceRowIcon(c.path = new Path2D(), n.kind, x, y);
+      ctx.stroke(c.path); return;
+    }
+    if (!c) c = n._icon = {};
+    c.x = x; c.y = y; c.kind = n.kind; c.path = null;
+    ctx.beginPath(); traceRowIcon(ctx, n.kind, x, y); ctx.stroke();
   }
   function badgeNode() {
     const id = S.hover || S.sel, n = id && S.nodes.get(id);
@@ -1318,6 +2003,8 @@
   }
 
   // ============================================================ view control
+  // whether any of the map shows in the window (a view saved in a bigger window may show none)
+  const anyOnScreen = () => V.nodes.some(n => { const x = n.x * S.view.k + S.view.x, y = n.y * S.view.k + S.view.y; return x > 0 && x < W && y > 0 && y < H; });
   // Fit everything, or a set of nodes. A set too wide to read when fitted (a long lineage) is shown
   // at a readable zoom, centred on the selected item, so the rest of the chain can be followed by panning.
   function fit(animate = true, ids = null) {
@@ -1333,15 +2020,18 @@
     }
     goTo({k, x: W / 2 - (x0 + x1) / 2 * k, y: (H - 40) / 2 - (y0 + y1) / 2 * k}, animate);
   }
+  // The view gliding to a new place (fit, centring on an item). It is stepped by the frame loop, so the map
+  // is drawn once a frame while it also rearranges; moving the map yourself stops it.
+  let glide = null;
   function goTo(target, animate = true) {
-    if (!animate || REDUCED) { S.view = target; requestDraw(); return; }
-    const from = {...S.view}, t0 = performance.now(), dur = 280;
-    const step = now => {
-      const p = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - p, 3);
-      S.view = {x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e, k: from.k + (target.k - from.k) * e};
-      draw(); if (p < 1) requestAnimationFrame(step); else requestDraw();
-    };
-    requestAnimationFrame(step);
+    if (!animate || REDUCED) { glide = null; S.view = target; requestDraw(); return; }
+    glide = {from: {...S.view}, to: target, t0: performance.now(), dur: 280};
+    requestDraw();
+  }
+  function stepGlide(now) {
+    const {from, to, t0, dur} = glide, p = Math.min(1, Math.max(0, (now - t0) / dur)), e = 1 - Math.pow(1 - p, 3);
+    S.view = {x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, k: from.k + (to.k - from.k) * e};
+    if (p >= 1) glide = null;
   }
   function centerOn(n) {
     if (!n || !Number.isFinite(n.x)) return;
@@ -1354,12 +2044,12 @@
     S.hidden.delete(id);
     if (n.kind === "table" || n.kind === "file") { S.shown.add(id); if (n.parent) { S.shown.add(n.parent); S.hidden.delete(n.parent); } if (!S.opts.tables) setOpt("tables", true); }
     else if (n.kind === "group") { S.expanded.add(id); }
+    else if (AWAY.has(id)) showWithLakes(id);           // off the map with its folders: back with its datasets
     else S.shown.add(id);
     rebuildView();
     select(id);
-    // once the Structured view has finished rearranging, centre on it and make it pulse
-    setTimeout(() => { const m = S.nodes.get(id); if (m && V.vis.has(id)) { centerOn(m); S.flash = {id, t0: performance.now()}; requestDraw(); } },
-      S.layout === "struct" ? 520 : 80);
+    // once the map has finished rearranging, centre on it and make it pulse
+    setTimeout(() => { const m = S.nodes.get(id); if (m && V.vis.has(id)) { centerOn(m); S.flash = {id, t0: performance.now()}; requestDraw(); } }, 520);
   }
 
   // ============================================================ selection and lineage
@@ -1372,13 +2062,12 @@
     renderDetails(); renderTree(); renderColumns(); requestDraw(); refocus();
   }
   function selectEdge(e) { S.selEdge = e.id; S.sel = null; S.multi = new Set(); computeActive(); renderDetails(); renderTree(); requestDraw(); refocus(); }
-  // Structured view: when the highlighted chain changes, line it up (it stays lined up after the
+  // When the highlighted chain changes, line it up (it stays lined up after the
   // selection is cleared, until something else is highlighted or Re-layout tidies up)
   function refocus() {
-    if (S.layout !== "struct" || !S.active || S.active.size < 2) return;
-    const sig = [...S.active].sort().join("|");
-    if (sig === S.focusSig) return;
-    S.focusSig = sig; S.focusIds = new Set(S.active);
+    if (!S.active || S.active.size < 2) return;
+    if (S.focusIds && S.focusIds.size === S.active.size && [...S.active].every(id => S.focusIds.has(id))) return;   // the same chain
+    S.focusIds = new Set(S.active);
     layoutStructured(true, S.sel && S.active.has(S.sel) ? S.sel : null);
   }
   function selectMany(ids, add = false) {
@@ -1579,6 +2268,7 @@
       if (!S.ws || S.ws.id !== wsId) return;
       S.busy.delete(job.itemId);
       applyScan(res, S.quietReads.delete(job.itemId) ? "silent" : false);
+      dataRev++;
       const pid = "item:" + job.itemId;
       if (S.pendingExpand.has(pid)) { const fo = S.pendingExpand.get(pid); S.pendingExpand.delete(pid); setTimeout(() => expandLake(pid, fo), 0); }
       for (const extra of res.alsoScanned || []) {
@@ -1591,13 +2281,27 @@
       applyScan({itemId: job.itemId, status: "error", error: err.message, hint: err.hint || "", nodes: [], edges: [], unresolved: [], details: {}, summary: ""});
     } finally {
       S.busy.delete(job.itemId);
-      if (S.ws && S.ws.id === wsId) {
-        rebuildView();
-        renderDetails();
-        renderTreeSoon(); renderTitle(); refreshLog();
-      }
-      emit("scan", job.itemId);
+      if (S.ws && S.ws.id === wsId) { afterRead(wsId); emit("scan", job.itemId); }
     }
+  }
+  // A finished read rebuilds the map. When reads come back one after another (Read all), one rebuild takes in
+  // all that came back meanwhile, after a pause four times as long as the last one took (0.1 to 1.5 s), so the
+  // map keeps answering the mouse while the rest is read; the list on the left follows at most every 1.5 s.
+  // A read on its own shows straight away.
+  let readTimer = 0, readCost = 0, readAt = -Infinity, listTimer = 0, listAt = -Infinity;
+  function afterRead(wsId) {
+    if (readTimer) return;
+    const wait = Math.max(0, readAt + clamp(readCost * 4, 100, 1500) - performance.now());
+    readTimer = setTimeout(() => {
+      readTimer = 0;
+      if (!S.ws || S.ws.id !== wsId) return;
+      const t0 = performance.now();
+      rebuildView();
+      renderDetails();
+      renderTitle(); refreshLog();
+      readAt = performance.now(); readCost = readAt - t0;
+      if (!listTimer) listTimer = setTimeout(() => { listTimer = 0; listAt = performance.now(); renderTree(); }, Math.max(0, listAt + 1500 - performance.now()));
+    }, wait);
   }
   function readAll(ids, refresh = false) {
     let n = 0;
@@ -1633,15 +2337,16 @@
     let best = null, bestD = tol;
     for (const e of V.edges) {
       if (e.kind === "structure") continue;
-      const s = S.nodes.get(e.source), t = S.nodes.get(e.target), g = geom(e, s, t);
-      for (let i = 1; i < 16; i++) {
-        const [qx, qy] = curveAt(g, i / 16), d = Math.hypot(qx - p.x, qy - p.y);
-        if (d < bestD) { bestD = d; best = e; }
-      }
+      const s = S.nodes.get(e.source), t = S.nodes.get(e.target);
+      if (!s || !t) continue;
+      const g = shapeOf(e, s, t);
+      if (p.x < g.x0 - bestD || p.x > g.x1 + bestD || p.y < g.y0 - bestD || p.y > g.y1 + bestD) continue;   // too far from all of it
+      const d = nearness(g, g.segs.length > 1 ? 8 : 16, p.x, p.y);
+      if (d < bestD) { bestD = d; best = e; }
     }
     return best;
   }
-  function openUrl(n) { const u = linkOf(n); if (u) window.open(u, "_blank", "noopener"); }
+  function openUrl(n) { const u = linkOf(n); if (u) openExternal(u); }
   // Fabric can open its explorer with one table previewed (… > Copy URL next to the table), but doesn't
   // publish what those links look like. So the app learns the pattern from one such link: the workspace,
   // the item, the schema and the table in it become blanks, filled in for every other table.
@@ -1686,8 +2391,8 @@
 
   canvas.addEventListener("contextmenu", ev => ev.preventDefault());
   // What moves when a node is dragged: the whole selection when the node is part of it, otherwise
-  // the node. In the structured view a lakehouse brings its column (tables, schema headings).
-  // where a node sits inside a lakehouse column of the Structured view
+  // the node. A lakehouse brings its column (tables, schema headings).
+  // where a node sits inside a lakehouse column
   const rowKey = r => r.kind === "file" ? "~Files" : (r.schema || "Tables");
   const folderKey = f => f.sec === "files" ? "~Files" : String(f.sec || "").slice(2);
   const secRows = (lane, key) => lane.rows.filter(id => { const r = S.nodes.get(id); return r && rowKey(r) === key; });
@@ -1718,26 +2423,34 @@
     const bottom = Math.max(...lane.rows.filter(id => !moving.has(id)).map(id => { const r = S.nodes.get(id); return r.y + r.h / 2; }), head.y);
     return {index: i, order: secs.map(sc => sc.key), y: i < secs.length ? secs[i].y - 16 : bottom + 6, x0, x1};
   }
-  function dragSet(n) {
+  function dragSet(n, ghost = null) {
     const pick = id => { const m = S.nodes.get(id); return {m, ox: m.x, oy: m.y}; };
-    const slot = S.layout === "struct" ? laneSlot(n) : null;
+    const parts = lane => [...lane.rows, ...lane.sections.filter(sc => sc.node).map(sc => sc.node)].filter(id => V.vis.has(id));
+    if (ghost) return {movers: [], followers: parts(ghost).map(pick), okeys: [ghost.okey]};   // a lakehouse's later column, by its name
+    const slot = laneSlot(n);
     const group = S.multi.has(n.id) && S.multi.size > 1 ? [...S.multi] : [n.id];
-    const inSlot = id => { const m = S.nodes.get(id), s = m && slot ? laneSlot(m) : null; return s && s.lane === slot.lane && s.kind === slot.kind && s.key === slot.key; };
-    if (slot && slot.kind === "row" && group.every(inSlot)) {   // datasets of one folder: they move within it
-      return {movers: group.map(pick), followers: [], slot};
-    }
+    const inSlot = id => { const m = S.nodes.get(id), s = m && slot ? laneSlot(m) : null; return !!s && s.lane === slot.lane && s.kind === slot.kind && s.key === slot.key; };
+    if (slot && slot.kind === "row" && group.every(inSlot)) return {movers: group.map(pick), followers: [], slot};   // datasets of one folder: they move within it
     if (slot && slot.kind === "section" && group.length === 1) return {movers: [pick(n.id)], followers: secRows(slot.lane, slot.key).map(pick), slot};
-    // several kinds of things (Shift+click): they move together, and a dataset brings its lakehouse along
-    const lift = id => { const m = S.nodes.get(id), s = S.layout === "struct" && m ? laneSlot(m) : null; return s ? s.lane.id : id; };
-    const set = new Set(group.map(lift).filter(id => V.vis.has(id)));
+    // several kinds of things (Shift+click): they move together, and a dataset or folder brings its lakehouse's column along
+    const ghosts = new Set();
+    const lift = id => { const m = S.nodes.get(id), s = m ? laneSlot(m) : null; if (!s) return id; if (s.lane.ghost) { ghosts.add(s.lane); return null; } return s.lane.id; };
+    const set = new Set(group.map(lift).filter(id => id && V.vis.has(id)));
     const followers = new Set();
-    if (S.layout === "struct") for (const id of [...set]) {
-      const lane = LANES.find(l => l.id === id);
-      if (!lane) continue;
-      for (const r of [...lane.rows, ...lane.sections.filter(sc => sc.node).map(sc => sc.node)])
-        if (V.vis.has(r)) { followers.add(r); set.delete(r); }
+    for (const id of [...set]) for (const lane of LANES) {        // a lakehouse brings its column (its later columns stay)
+      if (lane.id !== id || lane.ghost) continue;
+      for (const r of parts(lane)) { followers.add(r); set.delete(r); }
     }
-    return {movers: [...set].map(pick), followers: [...followers].filter(id => !set.has(id)).map(pick)};
+    for (const lane of ghosts) for (const r of parts(lane)) followers.add(r);
+    return {movers: [...set].map(pick), followers: [...followers].filter(id => !set.has(id)).map(pick), okeys: [...ghosts].map(l => l.okey)};
+  }
+  // the name on top of a lakehouse's later column: that column (it stands for the lakehouse)
+  function hitGhost(p) {
+    for (const lane of LANES) {
+      const r = lane.ghost && laneBox(lane);
+      if (r && p.x >= r.pill.x0 && p.x <= r.pill.x1 && p.y >= r.pill.y0 && p.y <= r.pill.y1) return lane;
+    }
+    return null;
   }
   function nodesInBox(pr) {
     const k = S.view.k, x0 = (Math.min(pr.x0, pr.x1) - S.view.x) / k, x1 = (Math.max(pr.x0, pr.x1) - S.view.x) / k;
@@ -1750,13 +2463,14 @@
     canvas.focus({preventScroll: true});
     canvas.setPointerCapture(ev.pointerId);
     const p = toWorld(ev);
-    if (panButton) { S.press = {type: "pan", sx: ev.clientX, sy: ev.clientY, vx: S.view.x, vy: S.view.y, moved: false, quiet: true, rnode: ev.button === 2 ? hitNode(p) || hitHeading(p) : null}; return; }
+    const ghostOf = p => { const gl = hitGhost(p); return gl ? S.nodes.get(gl.id) : null; };
+    if (panButton) { S.press = {type: "pan", sx: ev.clientX, sy: ev.clientY, vx: S.view.x, vy: S.view.y, moved: false, quiet: true, rnode: ev.button === 2 ? hitNode(p) || ghostOf(p) || hitHeading(p) : null}; return; }
     const badge = hitBadge(p);
     if (badge) { S.press = {type: "badge", node: badge}; return; }
-    const n = hitNode(p);
-    const tg = n && toggleOf(n);
-    if (tg && Math.hypot(p.x - tg.x, p.y - tg.y) <= tg.r + 3) { S.press = {type: "toggle", node: n}; return; }
-    if (n) { S.press = {type: "node", node: n, sx: ev.clientX, sy: ev.clientY, moved: false, ctrl: ev.ctrlKey || ev.metaKey, shift: ev.shiftKey}; return; }
+    const hn = hitNode(p), ghost = hn ? null : hitGhost(p), n = hn || (ghost && S.nodes.get(ghost.id));
+    const tg = hn && toggleOf(hn);
+    if (tg && Math.hypot(p.x - tg.x, p.y - tg.y) <= tg.r + 3) { S.press = {type: "toggle", node: hn}; return; }
+    if (n) { S.press = {type: "node", node: n, ghost, sx: ev.clientX, sy: ev.clientY, moved: false, ctrl: ev.ctrlKey || ev.metaKey, shift: ev.shiftKey}; return; }
     const edge = hitEdge(p);
     if (ev.shiftKey)
       S.press = {type: "box", x0: p.sx, y0: p.sy, x1: p.sx, y1: p.sy, add: ev.ctrlKey || ev.metaKey, edge, moved: false};
@@ -1768,7 +2482,7 @@
     if (pr && pr.type === "node") {
       const dx = ev.clientX - pr.sx, dy = ev.clientY - pr.sy;
       if (!pr.moved && Math.hypot(dx, dy) < 4) return;
-      if (!pr.moved) { Object.assign(pr, dragSet(pr.node)); S.tween = null; }
+      if (!pr.moved) { Object.assign(pr, dragSet(pr.node, pr.ghost)); S.tween = null; }
       pr.moved = true; canvas.classList.add("dragging");
       const kx = dx / S.view.k, ky = dy / S.view.k;
       if (pr.slot) {                                          // inside a lakehouse column: up and down only
@@ -1776,13 +2490,10 @@
         pr.insert = slotInsert(pr); pr.guides = [];
         requestDraw(); hideTip(); return;
       }
-      const snap = S.layout === "struct" && S.opts.snap && !ev.altKey ? snapDrag(pr, kx, ky) : {sx: 0, sy: 0, guides: []};
+      const snap = S.opts.snap && !ev.altKey ? snapDrag(pr, kx, ky) : {sx: 0, sy: 0, guides: []};
       pr.guides = snap.guides;
-      for (const g of [...pr.movers, ...pr.followers]) {
-        g.m.x = g.ox + kx + snap.sx; g.m.y = g.oy + ky + snap.sy; g.m.vx = g.m.vy = 0;
-        if (S.layout !== "struct") g.m.fixed = true;
-      }
-      if (S.layout === "struct") requestDraw(); else reheat(0.12);
+      for (const g of [...pr.movers, ...pr.followers]) { g.m.x = g.ox + kx + snap.sx; g.m.y = g.oy + ky + snap.sy; }
+      requestDraw();
       hideTip(); return;
     }
     if (pr && pr.type === "box") {
@@ -1793,14 +2504,17 @@
     if (pr && pr.type === "pan") {
       const dx = ev.clientX - pr.sx, dy = ev.clientY - pr.sy;
       if (!pr.moved && Math.hypot(dx, dy) < 4) return;
+      if (!pr.moved && glide) { glide = null; pr.vx = S.view.x - dx; pr.vy = S.view.y - dy; }   // it stops gliding and follows the mouse
       pr.moved = true; canvas.classList.add("dragging");
       S.view.x = pr.vx + dx; S.view.y = pr.vy + dy; requestDraw(); hideTip(); return;
     }
-    const n = hitNode(p), e = n ? null : hitEdge(p), b = hitBadge(p), hd = n || e || b ? null : hitHeading(p);
+    const hn = hitNode(p), gl = hn ? null : hitGhost(p), ghost = gl && S.nodes.get(gl.id);
+    const n = hn || ghost, e = n ? null : hitEdge(p), b = hitBadge(p), hd = n || e || b ? null : hitHeading(p);
     const hid = n ? n.id : (b ? b.id : null);
     if (hid !== S.hover || (e && e.id) !== S.hoverEdge) { S.hover = hid; S.hoverEdge = e ? e.id : null; markHover(); requestDraw(); }
     canvas.classList.toggle("pointing", !!(n || e || b || hd));
     if (b) showTip(ev, `<strong>Open in Fabric</strong><span>${esc(b.label)}</span>`);
+    else if (ghost) showTip(ev, `<strong>${esc(ghost.label)}</strong><span>More of this lakehouse: its datasets that come in at this stage of the data flow. Click for the lakehouse; drag to move this column.</span>`);
     else if (n) {
       const tg = toggleOf(n);
       if (tg && Math.hypot(p.x - tg.x, p.y - tg.y) <= tg.r + 3)
@@ -1824,25 +2538,27 @@
     if (pr.moved) {
       if (pr.type === "node" && pr.slot) {                    // dropped inside its column: take that place, the others make room
         const ins = slotInsert(pr), order = [...ins.order];
+        const keep = (list, old) => [...list, ...(old || []).filter(k => !list.includes(k))];   // the order in its other columns stays
         if (pr.slot.kind === "row") {
-          const mv = pr.movers.slice().sort((a, b) => a.oy - b.oy).map(g => g.m.id);
+          const mv = pr.movers.slice().sort((a, b) => a.oy - b.oy).map(g => g.m.id), key = `${pr.slot.lane.id}|${pr.slot.key}`;
           order.splice(ins.index, 0, ...mv);
-          S.rowOrder.set(`${pr.slot.lane.id}|${pr.slot.key}`, order);
-          for (const id of mv) S.offsets.delete(id);
+          S.rowOrder.set(key, keep(order, S.rowOrder.get(key)));
+          for (const id of mv) moves().delete(id);
         } else {
           order.splice(ins.index, 0, pr.slot.key);
-          S.secOrder.set(pr.slot.lane.id, order);
+          S.secOrder.set(pr.slot.lane.id, keep(order, S.secOrder.get(pr.slot.lane.id)));
         }
         layoutStructured(true);
         return;
       }
-      if (pr.type === "node") {
-        if (S.layout === "struct") {                 // remember the move relative to the tidy arrangement (snap included)
-          const g0 = pr.movers[0] || pr.followers[0], dx = g0 ? g0.m.x - g0.ox : 0, dy = g0 ? g0.m.y - g0.oy : 0;
-          for (const g of pr.movers) { const o = S.offsets.get(g.m.id) || {dx: 0, dy: 0}; S.offsets.set(g.m.id, {dx: o.dx + dx, dy: o.dy + dy}); }
-          S.lastDropped = new Set(pr.movers.map(g => g.m.id));        // it takes the spot; what was there moves aside
-          if (S.opts.snap) layoutStructured(true); else requestDraw();     // nudged apart if it landed on something
-        } else reheat(0.1);
+      if (pr.type === "node") {                      // remember the move relative to the tidy arrangement (snap included)
+        const g0 = pr.movers[0] || pr.followers[0], dx = g0 ? g0.m.x - g0.ox : 0, dy = g0 ? g0.m.y - g0.oy : 0;
+        const off = moves(), add = key => { const o = off.get(key) || {dx: 0, dy: 0}; off.set(key, {dx: o.dx + dx, dy: o.dy + dy}); };
+        const later = pr.okeys || [];                       // a lakehouse's later columns: kept under their own key
+        for (const k of later) add(k);
+        for (const g of pr.movers) add(g.m.id);
+        S.lastDropped = new Set([...pr.movers, ...(later.length ? pr.followers : [])].map(g => g.m.id));   // it takes the spot; what was there moves aside
+        if (S.opts.snap) layoutStructured(true); else requestDraw();       // nudged apart if it landed on something
       }
       return;
     }
@@ -1866,7 +2582,7 @@
     if (n && S.active) fit(true, S.active);
   });
   canvas.addEventListener("wheel", ev => {
-    ev.preventDefault(); closeMenu();
+    ev.preventDefault(); closeMenu(); glide = null;
     const p = toWorld(ev), f = Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0016));
     const k = clamp(S.view.k * f, 0.12, 3);
     S.view = {k, x: p.sx - p.x * k, y: p.sy - p.y * k};
@@ -1876,17 +2592,19 @@
     if (ev.key === "+" || ev.key === "=") zoomBy(1.2);
     else if (ev.key === "-") zoomBy(1 / 1.2);
   });
-  function zoomBy(f) { const k = clamp(S.view.k * f, 0.12, 3); S.view = {k, x: W / 2 - (W / 2 - S.view.x) / S.view.k * k, y: H / 2 - (H / 2 - S.view.y) / S.view.k * k}; requestDraw(); }
+  function zoomBy(f) { glide = null; const k = clamp(S.view.k * f, 0.12, 3); S.view = {k, x: W / 2 - (W / 2 - S.view.x) / S.view.k * k, y: H / 2 - (H / 2 - S.view.y) / S.view.k * k}; requestDraw(); }
 
+  // the tip follows the mouse; its content (and its size) only changes when its text does
   const tip = $("#tip");
+  let tipHtml = "", tipW = 0, tipH = 0;
   function showTip(ev, html) {
     const r = $("#stage").getBoundingClientRect();
-    tip.innerHTML = html; tip.hidden = false;
+    if (tip.hidden || html !== tipHtml) { tip.innerHTML = html; tip.hidden = false; tipHtml = html; tipW = tip.offsetWidth; tipH = tip.offsetHeight; }
     const x = ev.clientX - r.left + 14, y = ev.clientY - r.top + 16;
-    tip.style.left = Math.min(x, r.width - tip.offsetWidth - 8) + "px";
-    tip.style.top = Math.min(y, r.height - tip.offsetHeight - 8) + "px";
+    tip.style.left = Math.min(x, r.width - tipW - 8) + "px";
+    tip.style.top = Math.min(y, r.height - tipH - 8) + "px";
   }
-  function hideTip() { tip.hidden = true; }
+  function hideTip() { if (!tip.hidden) tip.hidden = true; }
   function tipFor(n) {
     if (n.kind === "group") return `<strong>${esc(n.label)}</strong><span>${n.members.length} items. Click to ${groupAllOn(n) ? "take them off the map" : "put them all on the map"}.</span>`;
     if (n.kind === "table" || n.kind === "file") return `<strong>${esc(n.fullName || n.label)}</strong><span>${n.kind === "table" ? "Table" : "Folder"}. Click to see what writes and reads it.</span>`;
@@ -1936,7 +2654,7 @@
     S.focusAnchor = anchor; S.focusExtra = new Set(); S.focusOut = new Set();
     S.focusMode = withParents(src);
     afterVisibility();
-    setTimeout(() => fit(true), S.layout === "struct" ? 480 : 60);   // after the Structured view has rearranged
+    setTimeout(() => fit(true), 480);                       // after the map has rearranged
   }
   function refreshFocus() {
     if (!S.focusMode || !S.focusAnchor) return;
@@ -1945,7 +2663,7 @@
     for (const x of S.focusOut) set.delete(x);
     S.focusMode = withParents(set);
     afterVisibility();
-    setTimeout(() => fit(true), S.layout === "struct" ? 480 : 60);
+    setTimeout(() => fit(true), 480);
   }
   function leaveFocus() {
     if (!S.focusMode) return;
@@ -1965,6 +2683,7 @@
   }
   // putting an item on the map also brings back the lakehouses its tables live in, so its links show
   function showWithLakes(id) {
+    if (AWAY.has(id)) tablesOn();                       // off the map with its folders: it comes back with its datasets
     onMap(id, true);
     for (const l of lakesOf(id)) onMap(l, true);
     for (const e of S.edges.values()) {                 // and the tables it reads and writes, even if taken off before
@@ -1977,6 +2696,25 @@
   }
   function tablesOn() { if (!S.opts.tables) { S.opts.tables = true; store.set("opts", S.opts); const box = document.querySelector('[data-opt="tables"]'); if (box) box.checked = true; } }
   function lakeData(lid) { const lh = S.nodes.get(lid); if (!lh) return []; const {tables, folders} = lakeLists(lh); return [...tables, ...folders]; }
+  // The same datasets in no particular order, for the + / − on the map: while a frame is drawn, the datasets
+  // of every lakehouse are gathered once (one pass over all nodes) and each lakehouse's list is kept for that frame.
+  let kidsFrame = -1, kids = new Map();
+  function lakeItems(lid) {
+    const lh = S.nodes.get(lid);
+    if (!lh) return [];
+    if (DRAWING && lh._itemsAt === FRAME) return lh._items;
+    if (DRAWING && kidsFrame !== FRAME) {
+      kids = new Map(); kidsFrame = FRAME;
+      for (const m of S.nodes.values()) if (m.parent && isTable(m)) { let l = kids.get(m.parent); if (!l) kids.set(m.parent, l = []); l.push(m); }
+    }
+    const sc = S.scans.get(lh.itemId), d = (sc && sc.status === "ok" && sc.details) || {}, out = new Set();
+    for (const id of [...(d.tables || []), ...(d.folders || [])]) { const m = S.nodes.get(id); if (m) out.add(m); }
+    if (DRAWING) { for (const m of kids.get(lid) || []) out.add(m); }
+    else for (const m of S.nodes.values()) if (m.parent === lid && isTable(m)) out.add(m);
+    const list = [...out];
+    if (DRAWING) { lh._itemsAt = FRAME; lh._items = list; }
+    return list;
+  }
   function readQuietly(n) { if (n && n.kind === "item" && !n.external && n.scannable && !S.scans.has(n.itemId) && !S.busy.has(n.itemId)) { S.quietReads.add(n.itemId); enqueue(n.itemId); } }
   // forget every choice made under a lakehouse: Folders, Contents, folder names, single datasets
   function resetLake(lid) {
@@ -2024,14 +2762,18 @@
   // ---- + / − on the map: a lakehouse opens into its folders and datasets, a folder into its datasets
   // open: all its datasets are on the map. A lakehouse that hasn't been read never is: its datasets aren't loaded yet.
   const lakeOpen = lid => {
-    const lh = S.nodes.get(lid), d = lakeData(lid);
+    const lh = S.nodes.get(lid);
     if (!lh || (!lh.external && lh.scannable && !S.scans.has(lh.itemId))) return false;
-    return S.contents.has(lid) || (d.length > 0 && d.every(x => V.vis.has(x.id)));
+    if (S.contents.has(lid)) return true;
+    const d = lakeItems(lid);
+    return d.length > 0 && d.every(x => V.vis.has(x.id));
   };
   function folderIds(fid) { const f = S.nodes.get(fid); return f ? lakeData(f.parent).filter(t => secKeyOf(t) === f.sec).map(t => t.id) : []; }
   const folderOpen = fid => {                               // with Linked tables only, its linked datasets are what counts
-    const f = S.nodes.get(fid); let ids = folderIds(fid);
-    if (f && S.linkedOnly.has(f.parent)) ids = ids.filter(id => LINKED.has(id));
+    const f = S.nodes.get(fid);
+    if (!f) return false;
+    let ids = lakeItems(f.parent).filter(t => secKeyOf(t) === f.sec).map(t => t.id);
+    if (S.linkedOnly.has(f.parent)) ids = ids.filter(id => LINKED.has(id));
     return ids.length > 0 && ids.every(id => V.vis.has(id));
   };
   // + on a lakehouse: read it if needed, then its folders with all their datasets (a very big one
@@ -2101,17 +2843,17 @@
     ctx.textBaseline = "middle";
     const list = n._cols, loaded = S.colCache.has(colKey(n)), rowY = i => y + 30 + i * 15 + 7;
     if (!loaded || !list.length) {
-      ctx.font = F.tiny(); ctx.fillStyle = C.muted; ctx.textAlign = "left";
+      ctx.font = F.tiny; ctx.fillStyle = C.muted; ctx.textAlign = "left";
       ctx.fillText(!loaded ? "Reading its columns…" : S.colsOnMap.get(n.id) === "used" ? "No column shown by a model read so far" : "No columns found", x + 10, rowY(0));
     }
     list.slice(0, COLS_MAX).forEach((c, i) => {
-      const ry = rowY(i), font = `${c.hidden ? "italic " : ""}${c.used ? 600 : 400} 11px ${FONT}`;
+      const ry = rowY(i), font = F.col[(c.hidden ? 2 : 0) + (c.used ? 1 : 0)];
       if (c.used) { ctx.beginPath(); ctx.arc(x + 8, ry, 2.4, 0, 7); ctx.fillStyle = C.serve; ctx.fill(); }
       ctx.textAlign = "left"; ctx.font = font; ctx.fillStyle = c.hidden ? C.muted : C.ink;
-      ctx.fillText(fitText(c.name, n.w - measure(c.type, F.tiny()) - 34, font), x + 15, ry);
-      ctx.textAlign = "right"; ctx.font = F.tiny(); ctx.fillStyle = C.muted; ctx.fillText(c.type, x + n.w - 8, ry);
+      ctx.fillText(fitText(c.name, n.w - measure(c.type, F.tiny) - 34, font), x + 15, ry);
+      ctx.textAlign = "right"; ctx.font = F.tiny; ctx.fillStyle = C.muted; ctx.fillText(c.type, x + n.w - 8, ry);
     });
-    if (list.length > COLS_MAX) { ctx.textAlign = "left"; ctx.font = F.tiny(); ctx.fillStyle = C.muted; ctx.fillText(`+ ${list.length - COLS_MAX} more in the Table content tab`, x + 15, rowY(COLS_MAX)); }
+    if (list.length > COLS_MAX) { ctx.textAlign = "left"; ctx.font = F.tiny; ctx.fillStyle = C.muted; ctx.fillText(`+ ${list.length - COLS_MAX} more in the Table content tab`, x + 15, rowY(COLS_MAX)); }
     ctx.restore();
   }
   // the pin badge of the pinned highlight: a dark disc with a pin
@@ -2333,7 +3075,12 @@
     if (S.colStale.delete(key)) refresh = true;              // its lakehouse was refreshed since
     if (refresh) S.colCache.delete(key);
     renderColumns();
-    try { S.colCache.set(key, await api("/api/columns", {workspaceId: p.workspaceId, lakehouseId: p.itemId, schema: n.schema || "", table: n.table || n.label, refresh})); }
+    try {
+      const res = await api("/api/columns", {workspaceId: p.workspaceId, lakehouseId: p.itemId, schema: n.schema || "", table: n.table || n.label, refresh});
+      S.colCache.set(key, res);
+      const cur = currentProject();
+      if (!cur || !res.readAt || res.readAt >= cur.savedAt) dataRev++;     // read now, not out of the project's cache
+    }
     catch (err) { S.colCache.set(key, {columns: [], error: err.message, hint: err.hint || ""}); }
     finally {
       S.colLoading.delete(key); renderColumns(); refreshLog(); renderDetails();
@@ -2399,13 +3146,16 @@
   const stClass = n => ({none: "", busy: "busy", ok: "ok", err: "err", na: "na"}[state(n)] || "");
   const TABLE_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><rect x="1.5" y="2" width="9" height="8" rx="1"/><path d="M1.5 5h9M1.5 7.5h9M5 5v5"/></svg>';
   const FOLDER_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><path d="M1.5 3h3l1 1.2h5v5.3h-9z"/></svg>';
-  const byLabel = (a, b) => String(a.table || a.label).localeCompare(String(b.table || b.label), undefined, {numeric: true});
+  const byLabel = (a, b) => numOrder(String(a.table || a.label), String(b.table || b.label));
+  // The list is only made again when what it shows changes; the selection's highlight is put on afterwards,
+  // so picking another item doesn't rebuild it (that takes long in a big workspace)
+  let treeHtml = null;
   function renderTree() {
     const body = $("#treeBody");
-    if (!S.ws) { body.innerHTML = ""; return; }
+    if (!S.ws) { body.innerHTML = ""; treeHtml = null; return; }
     const q = S.treeFilter;
     const groups = [...S.nodes.values()].filter(n => n.kind === "group").sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
-    body.innerHTML = groups.map(g => {
+    const html = groups.map(g => {
       const all = g.members.map(id => S.nodes.get(id)).filter(Boolean);
       const members = all.filter(m => !q || m.label.toLowerCase().includes(q)).sort(byLabel);
       if (q && !members.length) return "";
@@ -2418,7 +3168,10 @@
         ${open ? `<ul>${members.map(itemRow).join("")}</ul>` : ""}
       </section>`;
     }).join("") || '<p class="muted" style="padding:8px">Nothing matches the filter.</p>';
-    for (const box of body.querySelectorAll('[data-mixed="true"]')) box.indeterminate = true;
+    if (html !== treeHtml) { body.innerHTML = html; treeHtml = html; }
+    else for (const box of body.querySelectorAll("input[type=checkbox]")) box.checked = box.defaultChecked;   // a click the app didn't take
+    for (const box of body.querySelectorAll("input[data-mixed]")) box.indeterminate = box.dataset.mixed === "true";
+    for (const el of body.querySelectorAll("button.row[data-node]")) el.classList.toggle("sel", isSel(el.dataset.node));
     $("#treeWs").textContent = S.ws.name;
     const link = $("#treeWsLink"); link.href = S.ws.url; link.hidden = false;
     const items = [...S.nodes.values()].filter(n => n.kind === "item" && !n.external);
@@ -2429,12 +3182,13 @@
   const SHORT_TYPE = {SQLEndpoint: "SQL endpoint", DataPipeline: "Pipeline", SemanticModel: "Semantic model", SparkJobDefinition: "Spark job",
     MLExperiment: "ML experiment", MLModel: "ML model", KQLDatabase: "KQL database", KQLQueryset: "KQL queryset", MirroredDatabase: "Mirrored DB"};
   const shortType = t => SHORT_TYPE[t] || typeName(t);
+  const AWAY_NOTE = "Not on the map: it is only linked to datasets in folders taken off the map (or to items that are). Tick it, or use Show on map, to put it back with its datasets.";
   function itemRow(m) {
     const on = V.vis.has(m.id), lake = holdsData(m.type), contents = lake && S.contents.has(m.id), open = lake && S.treeDD.has(m.id);
     return `<li><div class="it">
       ${lake ? `<button class="tdd" data-tdd="${esc(m.id)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} its tables and folders here (the map doesn't change)" aria-label="${open ? "Hide" : "Show"} the tables and folders of ${esc(m.label)}">${CHEV}</button>` : '<span class="tdd-gap"></span>'}
       <input type="checkbox" class="vis" data-vis="${esc(m.id)}" ${on ? "checked" : ""} title="On the map" aria-label="${esc(m.label)} on the map">
-      <button class="row${isSel(m.id) ? " sel" : ""}" data-node="${esc(m.id)}"><span class="st ${stClass(m)}"></span><span class="nm">${esc(m.label)}</span>${S.pinned === m.id ? PIN_SVG : ""}${S.groupMode === "folder" && !lake ? `<span class="hint">${esc(shortType(m.type))}</span>` : ""}</button>
+      <button class="row" data-node="${esc(m.id)}"><span class="st ${stClass(m)}"></span><span class="nm">${esc(m.label)}</span>${S.pinned === m.id ? PIN_SVG : ""}${AWAY.has(m.id) ? `<span class="hint" title="${esc(AWAY_NOTE)}">hidden folders</span>` : ""}${S.groupMode === "folder" && !lake ? `<span class="hint">${esc(shortType(m.type))}</span>` : ""}</button>
       ${lake ? `<span class="opt f"><input type="checkbox" data-folders="${esc(m.id)}" ${S.folderMode.has(m.id) ? "checked" : ""} title="Folders: show its schemas and folders as nodes on the map; each one then gets its own tickbox in the list" aria-label="Folders of ${esc(m.label)} on the map"></span><span class="opt c"><input type="checkbox" data-contents="${esc(m.id)}" ${contents ? "checked" : ""} title="Contents: put all its schemas, tables and folders on the map" aria-label="All contents of ${esc(m.label)} on the map"></span>` : ""}
       ${m.url ? `<a class="ext" href="${esc(m.url)}" target="_blank" rel="noopener" title="Open in Fabric" aria-label="Open ${esc(m.label)} in Fabric">${EXT_SVG}</a>` : ""}</div>
       ${open ? `<ul class="sub">${contentsHtml(m)}</ul>` : ""}</li>`;
@@ -2459,8 +3213,8 @@
       const fbox = S.folderMode.has(lh.id) ? `<input type="checkbox" class="vis fold" data-foldvis="${esc(fid)}" ${V.vis.has(fid) ? "checked" : ""} title="The folder ${esc(title)} on the map (its name only)" aria-label="Folder ${esc(title)} on the map">` : "";
       return `<li><div class="it">${fbox}${mixBox("secvis", sk, sectionIds(sk), title)}<button class="sub-head" data-sub="${esc(sk)}" data-open="${open}" aria-expanded="${open}">${CHEV}${esc(title)} <small>${count}</small></button></div>${open ? `<ul>${rows}</ul>` : ""}</li>`;
     };
-    const tableRow = t => `<li><div class="it sub-it">${visBox(t.id, t.label)}<button class="row${isSel(t.id) ? " sel" : ""}" data-node="${esc(t.id)}">${TABLE_SVG}<span class="nm">${esc(t.table || t.label)}</span>${t.shortcut ? '<span class="hint">shortcut</span>' : ""}</button><button class="cols-btn" data-cols="${esc(t.id)}" title="Show its column names">Columns</button></div></li>`;
-    const folderRow = f => `<li><div class="it sub-it">${visBox(f.id, f.label)}<button class="row${isSel(f.id) ? " sel" : ""}" data-node="${esc(f.id)}">${FOLDER_SVG}<span class="nm">${esc(f.label.replace(/^Files\//, ""))}</span></button></div></li>`;
+    const tableRow = t => `<li><div class="it sub-it">${visBox(t.id, t.label)}<button class="row" data-node="${esc(t.id)}">${TABLE_SVG}<span class="nm">${esc(t.table || t.label)}</span>${t.shortcut ? '<span class="hint">shortcut</span>' : ""}</button><button class="cols-btn" data-cols="${esc(t.id)}" title="Show its column names">Columns</button></div></li>`;
+    const folderRow = f => `<li><div class="it sub-it">${visBox(f.id, f.label)}<button class="row" data-node="${esc(f.id)}">${FOLDER_SVG}<span class="nm">${esc(f.label.replace(/^Files\//, ""))}</span></button></div></li>`;
     const bySchema = new Map();
     for (const t of tables) { const k = t.schema || "Tables"; if (!bySchema.has(k)) bySchema.set(k, []); bySchema.get(k).push(t); }
     void d;
@@ -2579,7 +3333,7 @@
   }
   function refList(title, map, note = "") {
     if (!map || !map.size) return "";
-    const rows = [...map.entries()].sort((a, b) => sortKey(a[0]).localeCompare(sortKey(b[0]), undefined, {numeric: true}));
+    const rows = [...map.entries()].sort((a, b) => numOrder(sortKey(a[0]), sortKey(b[0])));
     return `<div class="d-sec">${esc(title)} <small>${rows.length}</small></div>${note}<ul class="refs">${rows.map(([id, ev]) => refRow(id, ev, "", title)).join("")}</ul>`;
   }
   const sortKey = id => { const n = S.nodes.get(id); if (!n) return id; const p = n.parent && S.nodes.get(n.parent); return (p ? p.label + "/" : "") + n.label; };
@@ -2682,6 +3436,7 @@
     const sc = S.scans.get(n.itemId) || {};
     const d = sc.details || {};
     let html = head(n, typeName(n.type) + (n.external ? ` in ${n.workspaceName || "another workspace"}` : "")) + statusLine(n);
+    if (AWAY.has(n.id)) html += `<p class="d-note">${esc(AWAY_NOTE)}</p>`;
     if (n.type === "Notebook" && sc.status === "ok") {
       const facts = [["Language", d.language], ["Cells", d.cells ? `${d.cells} (${d.codeCells} with code)` : ""]];
       html += `<dl class="kv">${facts.filter(f => f[1]).map(f => `<dt>${esc(f[0])}</dt><dd>${esc(f[1])}</dd>`).join("")}</dl>`;
@@ -2838,7 +3593,7 @@
       <ul class="refs">${list.map(t => `<li><div class="ref-line">${visBox(t.id, t.label)}<button class="ref" data-node="${esc(t.id)}"><span>${esc(t.kind === "file" ? t.label.replace(/^Files\//, "") : (t.table || t.label))}</span></button>${t.kind === "table" ? `<button class="ev-toggle" data-act="columns" data-id="${esc(t.id)}">Columns</button>` : ""}</div></li>`).join("")}</ul>`;
   }
   function groupDetails(g) {
-    const members = g.members.map(id => S.nodes.get(id)).filter(Boolean).sort((a, b) => a.label.localeCompare(b.label, undefined, {numeric: true}));
+    const members = g.members.map(id => S.nodes.get(id)).filter(Boolean).sort((a, b) => numOrder(a.label, b.label));
     const unread = members.filter(m => m.scannable && !S.scans.has(m.itemId));
     const allOn = groupAllOn(g);
     return `<div class="d-type">${S.groupMode === "folder" ? "Folder" : "Item type"}</div><h2 class="d-title">${esc(g.label)}</h2>
@@ -2935,30 +3690,47 @@
   }
   function renderAll() { renderTree(); renderDetails(); renderTitle(); renderColumns(); requestDraw(); }
 
-  // ---- empty states
-  function showEmpty(mode, err) {
+  // ---- empty states. The start page has two ways in: a workspace's address, or a saved project.
+  function showEmpty(mode, err, title = "", text = "") {
+    if (currentView !== "map") showView("map");             // the start page, loading and errors are on the map's tab
     const box = $("#empty");
-    box.hidden = false;
+    box.hidden = false; box.dataset.mode = mode;
     $("#titleblock").hidden = true;
-    if (mode === "loading") { box.innerHTML = `<div class="empty-card"><div class="spinner"></div><h1>Reading the workspace</h1><p>Fetching its list of items. Nothing inside them is read until you select one.</p></div>`; return; }
+    if (document.body.classList.toggle("starting", !S.ws)) resize();     // nothing open: the page has the whole window
+    if (mode === "loading") { box.innerHTML = `<div class="empty-card"><div class="spinner"></div><h1>${esc(title || "Reading the workspace")}</h1><p>${esc(text || "Fetching its list of items. Nothing inside them is read until you select one.")}${!text && !S.hello.signedIn ? " If the Microsoft sign-in page opens in your browser, sign in there first." : ""}</p></div>`; return; }
     if (mode === "nokey") { box.innerHTML = `<div class="empty-card"><h1>Open the address the app printed</h1><p>This page only works at the address Fabric Explorer prints when it starts (it ends with <code>#k=…</code>). Start it with <code>python run.py</code>.</p></div>`; return; }
     const errHtml = mode === "error" ? `<div class="error-box"><strong>${esc(err.message)}</strong>${err.hint ? `<div>${esc(err.hint)}</div>` : ""}</div>` : "";
-    box.innerHTML = `<div class="empty-card">
-      <h1>${mode === "error" ? "That workspace couldn't be opened" : "Open a workspace"}</h1>${errHtml}
-      <p>Open the workspace in Fabric or Power BI, copy the address from the browser, and paste it here. It's read with your own sign-in.</p>
-      <div class="paste-row"><input id="emptyLink" type="text" spellcheck="false" autocomplete="off" placeholder="https://app.fabric.microsoft.com/groups/…" aria-label="Workspace address"><button id="emptyGo" class="btn primary">Open</button></div>
-      <p id="emptyMsg" class="msg" role="status"></p>
-      <label class="pop-label" for="emptyFilter">Or choose one you can access</label>
-      <input id="emptyFilter" class="field" type="search" placeholder="Filter workspaces" autocomplete="off" style="width:100%">
-      <ul id="emptyList" class="ws-list"></ul></div>`;
+    const back = S.ws ? `<button id="startBack" class="btn start-back" title="Back to the map (Esc)">Back to ${esc((currentProject() || S.ws).name)}</button>` : "";
+    box.innerHTML = `<div class="empty-card start-card">${back}
+      <h1>${esc(mode === "error" ? title || "That workspace couldn't be opened" : "Fabric Explorer")}</h1>${errHtml}
+      <div class="start-grid">
+        <section class="start-sec" aria-labelledby="startNew">
+          <h2 id="startNew"><span class="num">1</span>Open a workspace</h2>
+          <p>Open the workspace in Fabric or Power BI, copy the address from the browser, and paste it here. It's read with your own sign-in.</p>
+          <div class="paste-row"><input id="emptyLink" type="text" spellcheck="false" autocomplete="off" placeholder="https://app.fabric.microsoft.com/groups/…" aria-label="Workspace address"><button id="emptyGo" class="btn primary">Open</button></div>
+          <p id="emptyMsg" class="msg" role="status"></p>
+        </section>
+        <section class="start-sec" aria-labelledby="startSaved">
+          <h2 id="startSaved"><span class="num">2</span>Open a saved project</h2>
+          <p>Everything read before, and the map as it was left. Nothing in it is read from Fabric again.</p>
+          <ul id="projList" class="proj-list"><li class="proj-none">Looking for saved projects…</li></ul>
+          <p class="start-foot"><button id="projDir" class="linkish" type="button">Show the projects folder</button><span id="projDirPath" class="muted"></span></p>
+        </section>
+      </div></div>`;
     const input = $("#emptyLink"), msg = $("#emptyMsg");
     $("#emptyGo").onclick = () => openLink(input.value, msg);
     input.onkeydown = ev => { if (ev.key === "Enter") openLink(input.value, msg); };
     input.onpaste = () => setTimeout(() => openLink(input.value, msg), 0);
-    renderWsList($("#emptyList"), $("#emptyFilter"));
+    $("#projDir").onclick = showProjectsFolder;
+    if ($("#startBack")) $("#startBack").onclick = hideStart;
+    renderProjects();
     setTimeout(() => input.focus(), 30);
   }
-  function hideEmpty() { $("#empty").hidden = true; $("#empty").innerHTML = ""; }
+  function hideEmpty() {
+    const box = $("#empty");
+    box.hidden = true; box.innerHTML = ""; box.dataset.mode = "";
+    if (document.body.classList.contains("starting")) { document.body.classList.remove("starting"); resize(); }
+  }
 
   // ---- legend
   function buildLegend() {
@@ -3127,7 +3899,7 @@
   }
   // A folder heading in a lakehouse column (shown when Folders is off): right-clicking it works like a folder
   function hitHeading(p) {
-    if (S.layout !== "struct" || S.view.k < 0.42) return null;
+    if (S.view.k < 0.42) return null;
     for (const lane of LANES) for (const sc of lane.sections) {
       const f = !sc.node && sc.first && S.nodes.get(sc.first);
       if (!f || !V.vis.has(f.id)) continue;
@@ -3217,7 +3989,7 @@
   window.addEventListener("blur", closeMenu);
   function closePops(except) {
     closeMenu();
-    for (const [btn, pop] of [["#wsButton", "#wsPop"], ["#viewBtn", "#viewMenu"], ["#exportBtn", "#exportMenu"]]) {
+    for (const [btn, pop] of [["#wsButton", "#wsPop"], ["#projButton", "#projPop"], ["#layoutBtn", "#layoutMenu"], ["#viewBtn", "#viewMenu"], ["#exportBtn", "#exportMenu"]]) {
       if (pop === except) continue;
       $(pop).hidden = true; $(btn).setAttribute("aria-expanded", "false");
     }
@@ -3239,6 +4011,7 @@
   function emit(name, arg) { for (const fn of listeners[name] || []) { try { fn(arg); } catch (err) { console.error(err); } } }
   function showView(name, args) {
     if (name !== "map" && !views[name]) return;
+    if (name !== "map") hideStart();                        // the start page is the map's: another tab takes its place
     currentView = name;
     document.body.dataset.activeView = name;
     $("#mapLayout").hidden = name !== "map";
@@ -3248,12 +4021,11 @@
     closePops(); hideTip();
     if (name === "map") { requestAnimationFrame(resize); history.replaceState(null, "", "#" + hashOf({}, true)); }
   }
-  // A link's view is shown when both are ready, whichever comes last: the workspace, or this view's module
+  // A link's view is shown when both are ready, whichever comes last: its workspace, or this view's module
   function registerView(name, view) {
     views[name] = view;
-    if (pendingLink && name === pendingLink.view) {
-      if (S.ws) { const args = pendingLink; pendingLink = null; showView(name, args); }
-      return;
+    if (pendingLink && name === pendingLink.view && S.ws && (!pendingLink.ws || pendingLink.ws === S.ws.id)) {
+      const args = pendingLink; pendingLink = null; showView(name, args);
     }
   }                                                           // the map is the start page: the workspace is chosen there
   // #v=columns&m=notebook&nb=<item>&s=full&o=1&c=<column> ... : what a link to a view says (cll/view.mjs makes them)
@@ -3264,14 +4036,15 @@
     return {link: true, view, mode: view === "columns" ? "datasets" : "notebook", notebookId: p.get("nb") || "",
       scope: p.get("s") || "", focus: p.get("f") || "", dsScope: p.get("ds") || "", direction: p.get("d") || "",
       allColumns: p.get("a") === "1", changedOnly: p.get("o") === "1", focusMode: p.get("x") === "1", bundled: p.get("b") === "1",
-      select: p.get("c") || "", node: p.get("n") || ""};
+      select: p.get("c") || "", node: p.get("n") || "", ws: (p.get("ws") || "").toLowerCase()};
   }
   let pendingLink = viewArgs(HASH);
+  // another workspace opens as any other would: offering its saved project, asking about unsaved changes
   function openViewLink(text) {
     const m = /#(.*)$/.exec(String(text || "").trim());
     if (!m || !/(^|&)(ws|v)=/.test(m[1])) return false;
     const p = new URLSearchParams(m[1]), args = viewArgs(p), ws = (p.get("ws") || "").toLowerCase();
-    if (ws && (!S.ws || S.ws.id !== ws)) { pendingLink = args; openWorkspace(ws); }
+    if (ws && (!S.ws || S.ws.id !== ws)) { pendingLink = args; openOrOffer(ws, "", null).catch(err => toast(err.message)); }
     else if (args) showView(args.view, args);
     return true;
   }
@@ -3300,7 +4073,10 @@
       return ids.length;
     },
     refresh: itemId => refreshItems([itemId]),
+    // read again from Fabric: items whose column lineage a project saved by an earlier version didn't keep
+    reread: ids => { const ok = [...new Set(ids || [])].filter(id => S.scans.has(id) && !S.busy.has(id)); if (ok.length) refreshItems(ok); return ok.length; },
     reveal: id => { showView("map"); if (id && S.nodes.get(id)) setTimeout(() => reveal(id), 80); },
+    open: url => { if (url) openExternal(url); },             // in the app's own window: in your normal browser
     on: (name, fn) => { (listeners[name] = listeners[name] || []).push(fn); },
     toggleTheme: () => $("#theme").click(),
     toast: msg => toast(msg),
@@ -3318,10 +4094,22 @@
     $("#wsLinkGo").onclick = () => openLink($("#wsLink").value, $("#wsLinkMsg"));
     $("#wsLink").onkeydown = ev => { if (ev.key === "Enter") openLink($("#wsLink").value, $("#wsLinkMsg")); };
     $("#wsLink").onpaste = () => setTimeout(() => openLink($("#wsLink").value, $("#wsLinkMsg")), 0);
+    $("#home").onclick = showStart;
+    $("#projButton").onclick = openProjPop;
+    $("#projSave").onclick = () => saveProject($("#projName").value);
+    $("#projName").onkeydown = ev => { if (ev.key === "Enter") saveProject($("#projName").value); };
+    $("#projFolder").onclick = showProjectsFolder;
+    $("#projStart").onclick = showStart;
     document.addEventListener("click", ev => {
+      const pj = ev.target.closest("[data-proj]");
+      if (pj) { openProject(pj.dataset.proj, "", pj.dataset.pws || ""); return; }
       const ws = ev.target.closest("[data-ws]");
-      if (ws) { openWorkspace(ws.dataset.ws); return; }
-      if (!ev.target.closest(".ws, .menu, .search")) closePops();
+      if (ws) {
+        if (S.ws && S.ws.id === ws.dataset.ws) closePops();
+        else openOrOffer(ws.dataset.ws, "", ws.closest("#wsPop") ? $("#wsLinkMsg") : null).catch(err => toast(err.message));
+        return;
+      }
+      if (!ev.target.closest(".ws, .proj, .menu, .search")) closePops();
     });
     $("#reload").onclick = () => { if (S.ws) openWorkspace(S.ws.id, "", true); };
     for (const b of document.querySelectorAll(".view-tabs [data-view]")) b.onclick = () => showView(b.dataset.view);
@@ -3329,9 +4117,9 @@
     $("#focusBtn").onclick = () => { if (S.focusMode) leaveFocus(); else enterFocus(); };
     $("#focusLeave").onclick = () => leaveFocus();
     $("#pinOff").onclick = () => unpinHighlight();
-    $("#relayout").onclick = () => { if (S.layout === "struct") { S.offsets.clear(); S.rowOrder.clear(); S.secOrder.clear(); S.focusIds = null; S.focusSig = ""; layoutStructured(true); return; } for (const n of S.nodes.values()) n.fixed = false; reheat(1); };
-    for (const b of document.querySelectorAll("[data-layout]")) b.onclick = () => setLayout(b.dataset.layout);
-    markLayout();
+    $("#relayout").onclick = () => { moves().clear(); S.rowOrder.clear(); S.secOrder.clear(); S.focusIds = null; layoutStructured(true); };
+    $("#layoutBtn").onclick = () => togglePop("#layoutBtn", "#layoutMenu");
+    $("#layoutMenu").onclick = ev => { const b = ev.target.closest("[data-layout]"); if (b) { closePops(); setLayout(Number(b.dataset.layout)); } };
     $("#viewBtn").onclick = () => togglePop("#viewBtn", "#viewMenu");
     $("#exportBtn").onclick = () => togglePop("#exportBtn", "#exportMenu");
     $("#exportMenu").onclick = ev => { const b = ev.target.closest("[data-export]"); if (b) { exportMap(b.dataset.export); closePops(); } };
@@ -3521,7 +4309,15 @@
     if (store.get("noLeft", false)) { document.body.classList.add("no-left"); $("#toggleLeft").setAttribute("aria-pressed", "false"); }
     if (store.get("noRight", false)) { document.body.classList.add("no-right"); $("#toggleRight").setAttribute("aria-pressed", "false"); }
     document.addEventListener("keydown", ev => {
-      const typing = ev.target.closest("input, textarea, select");
+      const typing = ev.target.closest("input, textarea, select"), ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey, key = String(ev.key || "").toLowerCase();
+      if (ctrl && key === "s") {                             // Save (Ctrl+Shift+S: under another name)
+        ev.preventDefault();
+        if (!$("#projPop").hidden) saveProject($("#projName").value);
+        else if (currentProject() && !ev.shiftKey) saveProject(currentProject().name);
+        else openProjPop();
+        return;
+      }
+      if (ctrl && key === "o" && !ev.shiftKey) { ev.preventDefault(); showStart(); return; }
       if (currentView !== "map") {                                // another view has the keys
         if (ev.key === "Escape") closePops();
         if (!typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && views[currentView] && views[currentView].onKey(ev)) ev.preventDefault();
@@ -3529,6 +4325,7 @@
       }
       if (ev.key === "Escape") {
         closePops();
+        if (S.ws && ["start", "error"].includes($("#empty").dataset.mode)) { hideStart(); return; }
         if (!typing) { if (S.sel || S.multi.size || S.selEdge) clearSelection(); else if (S.focusMode) leaveFocus(); else unpinHighlight(); }
         return;
       }
@@ -3551,6 +4348,29 @@
       if (openViewLink(text)) { ev.preventDefault(); return; }
       if (/\/groups\/|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text)) { ev.preventDefault(); openLink(text, null); }
     });
+    // a link to a view put in this tab's address bar: only the part after # changes, so the page stays
+    window.addEventListener("hashchange", () => { if (S.hello.version) openViewLink(location.href); });
+    // closing the window: a warning while something isn't saved, then the app hears this page is gone
+    window.addEventListener("beforeunload", ev => { if (unsaved()) { ev.preventDefault(); ev.returnValue = ""; } });
+    window.addEventListener("pagehide", () => {
+      try { fetch("/api/bye", {method: "POST", keepalive: true, headers: {"X-Session": KEY, "X-Page": PAGE}}); } catch { /* closing anyway */ }
+    });
+    // in the app's own window: links open in your normal browser, and no browser menus or dropped files
+    const external = ev => {
+      if (!S.hello.desktop || (ev.type === "auxclick" && ev.button !== 1)) return;
+      const a = ev.target.closest && ev.target.closest("a[href]");
+      const href = a ? String(typeof a.href === "string" ? a.href : a.getAttribute("href") || "") : "";   // also a link in a drawing (SVG)
+      if (!/^https?:/i.test(href)) return;
+      try { if (new URL(href, location.href).origin === location.origin) return; } catch { return; }
+      ev.preventDefault(); openExternal(href);
+    };
+    document.addEventListener("click", external, true);
+    document.addEventListener("auxclick", external, true);
+    document.addEventListener("contextmenu", ev => {
+      if (!S.hello.desktop || ev.defaultPrevented || ev.target.closest("input, textarea, a[href]") || String(window.getSelection() || "").trim()) return;
+      ev.preventDefault();
+    });
+    for (const t of ["dragover", "drop"]) window.addEventListener(t, ev => { if (S.hello.desktop && ev.dataTransfer && [...ev.dataTransfer.types].includes("Files")) ev.preventDefault(); });
     new ResizeObserver(resize).observe($("#stage"));
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => { if (!store.get("themeChosen", false)) applyTheme(e.matches ? "blueprint" : "sheet"); });
     $("#theme").addEventListener("click", () => store.set("themeChosen", true));
@@ -3582,19 +4402,21 @@
   async function boot() {
     readColors();
     applyTheme(store.get("theme", matchMedia("(prefers-color-scheme: dark)").matches ? "blueprint" : "sheet"));
-    bind(); buildLegend(); initResizer(); trackToolbar(); resize();
+    bind(); useLayout(S.layout); buildLegend(); initResizer(); trackToolbar(); resize();
     if (!KEY) { showEmpty("nokey"); return; }
     try { S.hello = await api("/api/hello"); }
-    catch (err) { showEmpty("error", err); return; }
+    catch (err) { showEmpty("error", err, "Fabric Explorer isn't answering"); return; }
     S.concurrency = S.hello.concurrency || 4;
-    $("#account").textContent = S.hello.account ? (S.hello.demo ? S.hello.account : `Signed in as ${S.hello.account}`) : "";
+    showAccount();
+    document.body.classList.toggle("desktop", !!S.hello.desktop);
+    updateProject(); setInterval(updateProject, 1500);
     const linked = (HASH.get("ws") || "").toLowerCase();       // a link to a workspace (and a view in it)
-    if (linked) openWorkspace(linked);
-    else if (S.hello.workspaceId) openWorkspace(S.hello.workspaceId, S.hello.startItem || "");
+    if (linked) openOrOffer(linked, "", null).catch(err => showEmpty("error", err));
+    else if (S.hello.workspaceId) openOrOffer(S.hello.workspaceId, S.hello.startItem || "", null).catch(err => showEmpty("error", err));
     else showEmpty("start");
     refreshLog();
   }
-  window.fabricExplorer = {S, get V() { return V; }, host, registerView, showView, views, get view() { return currentView; }, learnTableLink, linkOf, colTargets, setLinkedOnly, refreshFocus, keepApart, refreshItems, setColsOnMap, modelUse, pinHighlight, unpinHighlight, revealLineage, unload, toggleOf, expandLake, collapseLake, enterFocus, leaveFocus, setThreadDir, select, selectMany, clearSelection, reveal, setFolders, cascadeLake, setNodeOnMap, openLink, fit, setContents, setLayout, setDataOnMap, get LANES() { return LANES; }, setItemOnMap, setGroupOnMap, showAllItems, showColumns, setLeftTab,
+  window.fabricExplorer = {S, get V() { return V; }, host, registerView, showView, views, get view() { return currentView; }, saveProject, openProject, viewState, unsaved, showStart, learnTableLink, linkOf, colTargets, setLinkedOnly, refreshFocus, keepApart, refreshItems, setColsOnMap, modelUse, pinHighlight, unpinHighlight, revealLineage, unload, toggleOf, expandLake, collapseLake, enterFocus, leaveFocus, setThreadDir, select, selectMany, clearSelection, reveal, setFolders, cascadeLake, setNodeOnMap, openLink, fit, setContents, setDataOnMap, get LANES() { return LANES; }, setItemOnMap, setGroupOnMap, showAllItems, showColumns, setLeftTab,
     readType(type) { readAll([...S.nodes.values()].filter(n => n.kind === "item" && !n.external && n.type === type && n.scannable).map(n => n.itemId)); }, screenOf(id) { const n = S.nodes.get(id); return n ? {x: n.x * S.view.k + S.view.x, y: n.y * S.view.k + S.view.y} : null; }};
   boot();
 })();

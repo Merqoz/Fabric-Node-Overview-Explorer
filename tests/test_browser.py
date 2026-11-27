@@ -383,30 +383,32 @@ def test_a_mixed_selection_on_the_map_moves_together(page):
     nb = f"item:{ID['nb20']}"
     table = page.evaluate(f"""[...window.fabricExplorer.S.nodes.values()].find(n => n.kind === 'table' && n.label === 'cms_tags_raw' &&
         window.fabricExplorer.V.vis.has(n.id)).id""")
-    lane = page.evaluate(f"window.fabricExplorer.S.nodes.get('{table}').parent")
     assert page.evaluate(f"!window.fabricExplorer.V.edges.some(e => e.kind === 'default_lakehouse' && e.source === '{nb}')")
     page.evaluate(f"window.fabricExplorer.reveal('{nb}')")
     page.wait_for_timeout(900)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)                                         # the map has settled after the selection
     sheet = page.locator("#sheet").bounding_box()
     def at(id):
         p = page.evaluate(f"window.fabricExplorer.screenOf('{id}')")
         return sheet["x"] + p["x"], sheet["y"] + p["y"]
     pos = lambda id: page.evaluate(f"(n => [Math.round(n.x), Math.round(n.y)])(window.fabricExplorer.S.nodes.get('{id}'))")
-    page.keyboard.press("Escape")
     page.keyboard.down("Shift")
     page.mouse.click(*at(nb))
     page.mouse.click(*at(table))
     page.keyboard.up("Shift")
     assert page.evaluate("window.fabricExplorer.S.multi.size") == 2
-    before = pos(lane), pos(nb)
+    before = pos(table), pos(nb)
     x, y = at(nb)
     page.mouse.move(x, y)
     page.mouse.down()
     page.mouse.move(x + 90, y + 40, steps=8)
     page.mouse.up()
     page.wait_for_timeout(700)
-    after = pos(lane), pos(nb)
-    assert after[1] != before[1] and after[0] != before[0]              # the dataset's lakehouse came along
+    after = pos(table), pos(nb)
+    # the dataset came along with its column of the lakehouse (in configuration layout 1 that can be a later column)
+    assert after[1] != before[1] and after[0] != before[0]
+    page.click("#relayout")
 
 
 def test_column_tab_follows_a_whole_column_and_a_table_all_the_way(page):
@@ -504,3 +506,77 @@ def test_shift_drag_draws_a_box_and_focus_takes_them_all(page):
     page.click("#cllLayout [data-c=info] [data-act=clearsel]")
     assert page.evaluate("window.fabricExplorer.views.columns.state.sel") is None
     assert page.evaluate(COVERED) == []
+
+
+FX, MAP = "window.fabricExplorer", "window.fabricExplorer.V"
+DOTTED = "['default_lakehouse', 'attached', 'environment']"
+
+
+def _lines_of(pg, node_id):
+    """The names at the other end of a node's lines on the map (not its place in a lakehouse's column)."""
+    return pg.evaluate(f"""({MAP}.adj.get('{node_id}') || []).filter(e => e.kind !== 'structure')
+        .map(e => {FX}.S.nodes.get(e.source === '{node_id}' ? e.target : e.source).label)""")
+
+
+def _fresh_map(pg):
+    """What these tests ticked, took off the map or added is forgotten; what was read stays read."""
+    pg.evaluate("window.__stale = true")
+    pg.reload()
+    until(pg, f"!window.__stale && {FX} && {FX}.S.ws && {FX}.S.scans.size > 0")
+
+
+def test_a_folder_taken_off_the_map_takes_its_links_and_what_only_it_held(page):
+    page.evaluate(f"{FX}.showView('map')")
+    page.evaluate(f"{FX}.host.readAll(['Notebook', 'Dataflow', 'Lakehouse'])")
+    until(page, f"{FX}.S.busy.size === 0 && {FX}.S.scans.has('{ID['dflow']}') && {FX}.S.scans.has('{ID['lh_reference']}')")
+    lh, df, nb10 = f"item:{ID['lh_reference']}", f"item:{ID['dflow']}", f"item:{ID['nb10']}"
+    ism = f"fold:{lh}|t:ism"
+    page.evaluate(f"{FX}.setItemOnMap('{df}', true)")
+    page.evaluate(f"{FX}.setItemOnMap('item:{ID['nb40']}', true)")
+    page.evaluate(f"{FX}.setFolders('{lh}', true)")
+    data = page.evaluate(f"[...{FX}.S.nodes.values()].filter(n => n.parent === '{lh}' && n.schema === 'ism').map(n => n.id)")
+    page.evaluate(f"{FX}.setDataOnMap({data}, false)")             # its datasets off: the folder stands in for them
+    assert "ism" in _lines_of(page, df) and "ism" in _lines_of(page, nb10)
+    page.evaluate(f"{FX}.setNodeOnMap('{ism}', false)")            # and the folder off too
+    assert not page.evaluate(f"{MAP}.vis.has('{df}')")               # it only reads in that folder
+    assert page.evaluate(f"{FX}.S.shown.has('{df}')")                # its tickbox is as it was
+    assert page.evaluate(f"{MAP}.vis.has('{nb10}')") and "lh_reference" not in _lines_of(page, nb10)
+    assert page.evaluate(f"!{MAP}.edges.some(e => e.members.some(m => {data}.includes(m.source) || {data}.includes(m.target)))")
+    page.evaluate(f"{FX}.S.treeOpen.add({FX}.S.nodes.get('{df}').group)")
+    page.evaluate(f"{FX}.select('{df}', false)")
+    assert page.inner_text(f"#treeBody button.row[data-node='{df}'] .hint") == "hidden folders"
+    assert "folders taken off the map" in page.inner_text("#detailsBody")
+    page.evaluate(f"{FX}.clearSelection()")
+    page.evaluate(f"{FX}.setNodeOnMap('{ism}', true)")
+    assert page.evaluate(f"{MAP}.vis.has('{df}')") and "ism" in _lines_of(page, df)     # back with its folder
+    page.evaluate(f"{FX}.setNodeOnMap('{ism}', false)")
+    page.evaluate(f"{FX}.reveal('{df}')")
+    assert page.evaluate(f"{MAP}.vis.has('{df}')") and _lines_of(page, df) == ["ism.discipline_codes"]   # Show on map: with its dataset
+    # a pipeline that only runs it, and the store that pipeline writes, go with it: unless something kept runs the pipeline
+    page.evaluate(f"""(() => {{ const S = {FX}.S;
+        S.nodes.set('item:pl_x', {{id: 'item:pl_x', kind: 'item', type: 'DataPipeline', label: 'pl_x', x: NaN, y: NaN, w: 0, h: 0}});
+        S.nodes.set('ext:store_x', {{id: 'ext:store_x', kind: 'external', type: 'External', label: 'store_x', x: NaN, y: NaN, w: 0, h: 0}});
+        S.shown.add('item:pl_x');
+        S.edges.set('x1', {{id: 'x1', kind: 'run', source: 'item:pl_x', target: '{df}'}});
+        S.edges.set('x2', {{id: 'x2', kind: 'write', source: 'item:pl_x', target: 'ext:store_x'}}); }})()""")
+    page.evaluate(f"{FX}.setDataOnMap({data}, false)")
+    assert page.evaluate(f"![{df!r}, 'item:pl_x', 'ext:store_x'].some(id => {MAP}.vis.has(id))")
+    page.evaluate(f"{FX}.S.edges.set('x3', {{id: 'x3', kind: 'run', source: 'item:{ID['nb40']}', target: 'item:pl_x'}})")
+    page.evaluate(f"{FX}.setNodeOnMap('{ism}', false)")
+    assert page.evaluate(f"{MAP}.vis.has('item:pl_x') && {MAP}.vis.has('ext:store_x') && !{MAP}.vis.has('{df}')")
+    assert page.errors == []
+    _fresh_map(page)
+
+
+def test_no_grey_dotted_line_where_the_item_already_reads_or_writes(page):
+    page.evaluate(f"{FX}.showView('map')")
+    page.evaluate(f"{FX}.host.readAll(['Notebook'])")
+    until(page, f"{FX}.S.busy.size === 0 && {FX}.S.scans.has('{ID['nb30']}')")
+    nb, silver = f"item:{ID['nb30']}", f"item:{ID['silver']}"
+    assert page.evaluate(f"[...{FX}.S.edges.values()].some(e => e.kind === 'attached' && e.source === '{nb}' && e.target === '{silver}')")
+    for key in ("gold", "wh"):                    # what it writes off the map: its reads from silver are left
+        page.evaluate(f"{FX}.setNodeOnMap('item:{ID[key]}', false)")
+    assert page.evaluate(f"{MAP}.inn.get('{nb}').some(e => e.kind === 'read' && {FX}.S.nodes.get(e.source).parent === '{silver}')")
+    assert page.evaluate(f"!({MAP}.out.get('{nb}') || []).some(e => e.kind !== 'structure' && !{DOTTED}.includes(e.kind))")
+    assert page.evaluate(f"!{MAP}.edges.some(e => {DOTTED}.includes(e.kind) && e.source === '{nb}' && e.target === '{silver}')")
+    _fresh_map(page)

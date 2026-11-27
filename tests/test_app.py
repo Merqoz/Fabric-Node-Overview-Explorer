@@ -1,4 +1,6 @@
-"""Links, the session (against the demo tenant), the local server, sign-in and the command line."""
+"""Links, the session (against the demo tenant), the local server, sign-in, saved projects, the app
+window and the command line."""
+import contextlib
 import http.client
 import json
 import threading
@@ -7,12 +9,14 @@ import types
 
 import pytest
 
-from fabric_explorer import auth
+from fabric_explorer import auth, desktop
+from fabric_explorer import server as server_mod
 from fabric_explorer.__main__ import _workspace_ref, load_settings, main
 from fabric_explorer.auth import SignIn
 from fabric_explorer.demo import ID, WS, WS2, demo_client, gid
 from fabric_explorer.links import item_url, parse_link
-from fabric_explorer.server import make_server, serve_in_thread
+from fabric_explorer.projects import ProjectStore, folder_name
+from fabric_explorer.server import Pages, make_server, serve_in_thread
 from fabric_explorer.session import Session
 
 G = "317d67d5-1a2b-4c3d-8e9f-0123456789ab"
@@ -213,12 +217,14 @@ def server(demo):
     srv.server_close()
 
 
-def request(srv, method, path, body=None, key=True, host=None):
+def request(srv, method, path, body=None, key=True, host=None, page=None):
     conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=20)
     conn.putrequest(method, path, skip_host=True)
     conn.putheader("Host", host or f"127.0.0.1:{srv.server_address[1]}")
     if key:
         conn.putheader("X-Session", srv.key)
+    if page:
+        conn.putheader("X-Page", page)
     data = json.dumps(body).encode() if body is not None else b""
     if body is not None:
         conn.putheader("Content-Type", "application/json")
@@ -254,6 +260,165 @@ def test_server_guards_and_api(server):
     assert gone == {"unloaded": 1} and json.loads(request(server, "GET", f"/api/workspace?id={WS}")[2])["scans"] == []
 
 
+def test_the_page_says_bye_and_links_open_in_the_normal_browser(server, monkeypatch):
+    opened = []
+    monkeypatch.setattr(server_mod.webbrowser, "open", opened.append)
+    assert not server.pages.ever
+    request(server, "GET", "/api/hello", page="pg1")
+    assert server.pages.ever and server.pages.closed_for() == 0
+    assert request(server, "POST", "/api/bye", key=False, page="pg1")[0] == 401
+    assert request(server, "POST", "/api/bye", page="pg1")[0] == 200
+    request(server, "GET", "/api/log", page="pg1")                       # a late call from the page that closed
+    time.sleep(0.05)
+    assert server.pages.closed_for() > 0
+    url = "https://app.fabric.microsoft.com/groups/x/list"
+    assert json.loads(request(server, "POST", "/api/open", {"url": url})[2]) == {"opened": True}
+    for bad in ("javascript:alert(1)", "file:///C:/Windows/notepad.exe", "https://x/\nhttps://y"):
+        assert request(server, "POST", "/api/open", {"url": bad})[0] == 400
+    assert opened == [url]
+
+
+# ---------------------------------------------------------------- saved projects
+@contextlib.contextmanager
+def running(session, **kw):
+    srv = make_server(session, "127.0.0.1", 0, **kw)
+    serve_in_thread(srv)
+    try:
+        yield srv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_saved_project_opens_without_reading_fabric_again(demo, tmp_path):
+    client, s = demo
+    s.open_workspace(WS)
+    s.scan(WS, ID["nb20"])                                                # also reads nb_00_config (%run)
+    s.columns(WS, ID["silver"], "", "cms_tags_current")
+    store = ProjectStore(tmp_path)
+    saved = store.save("PIMS: dev/1", {"workspace": {"id": WS, "name": "PIMS"}}, s.export_workspace(WS), {"groupMode": "folder"})
+    assert saved["id"] == "PIMS- dev-1" and [p["id"] for p in store.list()] == ["PIMS- dev-1"]
+    fresh = demo_client(latency=None, sleep=lambda x: None)
+    s2 = Session(fresh, default_workspace=WS)
+    meta, cache, view = store.load(saved["id"])
+    assert s2.import_workspace(cache) == WS and view == {"groupMode": "folder"} and meta["workspace"]["id"] == WS
+    w = s2.open_workspace(WS)
+    assert len(w["items"]) == 28 and {sc["itemId"] for sc in w["scans"]} == {ID["nb20"], ID["nb00"]}
+    assert ("read", "bronze.cms_tags_raw", "nb_20_bronze_to_silver_tags") in edges_of(s2.scan(WS, ID["nb20"]))
+    assert s2.columns(WS, ID["silver"], "", "cms_tags_current")["columns"][0]["name"] == "PrimKey"
+    assert fresh.http.calls == []                                         # all of it came out of the project
+    s2.scan(WS, ID["nb30"])                                               # what wasn't read yet still is
+    assert any("getDefinition" in u for _, u in fresh.http.calls)
+
+
+def test_a_saved_project_keeps_the_column_lineage(demo, tmp_path):
+    client, s = demo
+    s.open_workspace(WS)
+    for key in ("nb20", "model", "rep1"):
+        s.scan(WS, ID[key])                                               # nb20 also reads nb_00_config (%run)
+
+    def views(ses):
+        return ses.column_lineage.notebook(WS, ID["nb20"]), ses.column_lineage.datasets(WS, focus=f"item:{ID['model']}")
+    before = views(s)
+    store = ProjectStore(tmp_path)
+    store.save("Lineage", {"workspace": {"id": WS}}, s.export_workspace(WS), {})
+    fresh = demo_client(latency=None, sleep=lambda x: None)
+    s2 = Session(fresh, default_workspace=WS)
+    s2.import_workspace(store.load("Lineage")[1])
+    assert views(s2) == before and fresh.http.calls == []                 # worked out from the project alone
+    s2.scan(WS, ID["nb20"], refresh=True)              # read again later: nb_00_config's function, from the project
+    ops = s2.column_lineage.notebook(WS, ID["nb20"])["ops"]
+    assert any("split" in o["functions"] and "Adds SiteCode" in o["detail"] for o in ops)
+
+
+def test_a_project_saved_without_column_lineage_asks_to_read_it_again(demo, tmp_path):
+    client, s = demo
+    s.open_workspace(WS)
+    s.scan(WS, ID["nb20"])
+    cache = s.export_workspace(WS)
+    del cache["programs"]                                                 # as an earlier version saved it
+    s2 = Session(demo_client(latency=None, sleep=lambda x: None), default_workspace=WS)
+    s2.import_workspace(json.loads(json.dumps(cache)))
+    assert sorted(s2.column_lineage.datasets(WS)["stale"]) == sorted([ID["nb20"], ID["nb00"]])
+    v = s2.column_lineage.notebook(WS, ID["nb20"])
+    assert v["stale"] == [ID["nb20"]] and "earlier version" in v["hint"] and not v["datasets"]
+    s2.scan(WS, ID["nb20"], refresh=True)
+    assert s2.column_lineage.notebook(WS, ID["nb20"])["datasets"]
+    assert s2.column_lineage.datasets(WS)["stale"] == [ID["nb00"]]
+
+
+def test_a_notebook_waits_for_the_functions_of_a_run_notebook_being_read_again(demo):
+    client, s = demo
+    s.open_workspace(WS)
+    s.scan(WS, ID["nb20"])
+    cache = s.export_workspace(WS)
+    del cache["programs"]
+    s2 = Session(demo_client(latency=None, sleep=lambda x: None), default_workspace=WS)
+    s2.import_workspace(cache)
+    gate, real = threading.Event(), s2._run_scan
+
+    def held(ws, item, chain):                    # nb_00_config's read takes a while
+        if item == ID["nb00"]:
+            gate.wait(5)
+        return real(ws, item, chain)
+    s2._run_scan = held
+    t = threading.Thread(target=s2.scan, args=(WS, ID["nb00"]), kwargs={"refresh": True})
+    t.start()
+    while (WS, ID["nb00"]) not in s2._flights:
+        time.sleep(0.01)
+    threading.Timer(0.2, gate.set).start()
+    s2.scan(WS, ID["nb20"], refresh=True)          # read meanwhile: it waits for nb_00_config's functions
+    t.join()
+    ops = s2.column_lineage.notebook(WS, ID["nb20"])["ops"]
+    assert any("split" in o["functions"] and "Adds SiteCode" in o["detail"] for o in ops)
+
+
+def test_project_names_and_damaged_projects(tmp_path):
+    assert folder_name("CON") == "CON_" and folder_name("  a  b. ") == "a b"
+    for bad in ("", " . ", None):
+        with pytest.raises(ValueError):
+            folder_name(bad)
+    store = ProjectStore(tmp_path)
+    store.save("Tags", {"workspace": {"id": WS}}, {"workspace": {"info": {"id": WS}, "items": []}}, {})
+    assert store.find("TAGS")["id"] == "Tags"                             # Windows folder names ignore case
+    for bad in ("../Tags", "nope", ""):
+        with pytest.raises(ValueError):
+            store.load(bad)
+    (tmp_path / "Tags" / "view.json").write_text("{broken", encoding="utf-8")
+    assert store.load("Tags")[2] == {}                                    # the map is just laid out afresh
+    meta = tmp_path / "Tags" / "project.json"
+    meta.write_text(meta.read_text(encoding="utf-8"), encoding="utf-8-sig")   # an editor added a byte-order mark
+    (tmp_path / "Junk").mkdir()
+    (tmp_path / "Junk" / "project.json").write_text("{", encoding="utf-8")
+    assert [(p["id"], p.get("broken", False)) for p in store.list()] == [("Tags", False), ("Junk", True)]
+
+
+def test_server_saves_and_opens_projects(demo, tmp_path):
+    client, s = demo
+    store = ProjectStore(tmp_path)
+    with running(s, projects=store) as srv:
+        def call(method, path, body=None):
+            return json.loads(request(srv, method, path, body)[2])
+        assert call("GET", "/api/projects") == {"dir": str(tmp_path), "projects": []}
+        call("GET", f"/api/workspace?id={WS}")
+        call("POST", "/api/scan", {"workspaceId": WS, "itemId": ID["nb30"]})
+        first = call("POST", "/api/projects/save", {"name": "PIMS", "workspaceId": WS, "view": {"groupMode": "type"}})
+        assert first["project"]["counts"] == {"items": 28, "scanned": 1, "read": 1, "columns": 0}
+        assert call("POST", "/api/projects/save", {"name": "pims", "workspaceId": WS})["exists"] is True
+        again = call("POST", "/api/projects/save", {"name": "PIMS", "workspaceId": WS, "current": "PIMS",
+                                                     "view": {"groupMode": "folder"}})
+        assert again["project"]["id"] == "PIMS"                           # the open project is saved over
+    fresh = demo_client(latency=None, sleep=lambda x: None)
+    with running(Session(fresh, default_workspace=WS), projects=store) as srv:
+        opened = json.loads(request(srv, "POST", "/api/projects/open", {"id": "PIMS"})[2])
+        assert opened["workspaceId"] == WS and opened["view"] == {"groupMode": "folder"}
+        w = json.loads(request(srv, "GET", f"/api/workspace?id={WS}")[2])
+        assert [sc["itemId"] for sc in w["scans"]] == [ID["nb30"]] and fresh.http.calls == []
+    with running(Session(demo_client(latency=None), demo=True), projects=store) as srv:
+        status, _, body = request(srv, "POST", "/api/projects/open", {"id": "PIMS"})
+        assert status == 400 and "without --demo" in json.loads(body)["error"]
+
+
 # ---------------------------------------------------------------- one sign-in
 class FakeCredential:
     def __init__(self):
@@ -282,6 +447,55 @@ def test_parallel_first_requests_sign_in_once(tmp_path, monkeypatch):
     assert cred.interactive == 1 and sorted(cred.silent) == sorted(set(scopes))
     assert s.account() == "you@contoso.com" and (tmp_path / "auth_record.json").exists()
     assert auth.sign_out() is True and auth.sign_out() is False
+
+
+# ---------------------------------------------------------------- the app's own window
+class Clock:
+    """Time that passes only when the code under test sleeps; events happen at their time."""
+
+    def __init__(self):
+        self.t, self.events = 0.0, []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+        while self.events and self.events[0][0] <= self.t:
+            self.events.pop(0)[1]()
+
+
+class Proc:
+    def __init__(self, clock, ends_at=None):
+        self.clock, self.ends_at = clock, ends_at
+
+    def poll(self):
+        return 0 if self.ends_at is not None and self.clock() >= self.ends_at else None
+
+
+def test_closing_the_window_stops_the_app(monkeypatch):
+    opened = []
+    monkeypatch.setattr(desktop.webbrowser, "open", opened.append)
+    # an Edge already running with the app's profile takes the window over: the new process ends at once
+    c = Clock()
+    pages = Pages(clock=c)
+    c.events = [(1, lambda: pages.seen("p1")), (30, lambda: pages.gone("p1")), (31, lambda: pages.seen("p2")),
+                (60, lambda: pages.gone("p2"))]                        # p2: the page reloaded
+    assert desktop.run_until_closed(pages, Proc(c, ends_at=0.5), "u", clock=c, sleep=c.sleep) == "the window was closed"
+    assert 68 <= c.t < 70 and opened == []
+    # the browser process ends while its page is open: the window was closed (or the browser crashed)
+    c = Clock()
+    pages = Pages(clock=c)
+    c.events = [(1, lambda: pages.seen("p"))]
+    assert desktop.run_until_closed(pages, Proc(c, ends_at=20), "u", clock=c, sleep=c.sleep) == \
+        "the browser window was closed"
+    # no window showed up: the page is opened in a normal browser tab instead
+    c = Clock()
+    assert desktop.run_until_closed(Pages(clock=c), None, "http://x/#k=1", clock=c, sleep=c.sleep) == "no window opened"
+    assert opened == ["http://x/#k=1"]
+    args = desktop.window_args("msedge.exe", "http://x/#k=1", desktop.PROFILE, (1200, 800), first_run=True)
+    assert args[:3] == ["msedge.exe", "--app=http://x/#k=1", f"--user-data-dir={desktop.PROFILE}"]
+    assert "--window-size=1200,800" in args and not any("--window-size" in a for a in desktop.window_args("e", "u"))
 
 
 # ---------------------------------------------------------------- command line

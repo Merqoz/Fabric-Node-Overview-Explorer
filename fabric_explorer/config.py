@@ -31,3 +31,8 @@ OPEN_GROUPS = ["Lakehouse", "Notebook"]
 # The local page the explorer runs in. If the port is taken, a free one is used instead.
 HOST = "127.0.0.1"
 PORT = 8765
+
+# Where saved projects are kept: a folder per project, holding what was read from Fabric and the
+# map as it was left. None = the "projects" folder next to run.py. Any folder works, e.g. one that
+# OneDrive or Teams keeps in sync: r"C:\Users\you\OneDrive - Company\Fabric Explorer projects".
+PROJECTS_DIR = None

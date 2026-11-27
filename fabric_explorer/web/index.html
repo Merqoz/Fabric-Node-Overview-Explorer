@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F8FAF9">
 <title>Fabric Explorer</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
@@ -13,10 +14,10 @@
   <button id="toggleLeft" class="icon-btn" aria-pressed="true" title="Show or hide the workspace structure">
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path d="M7.5 3.5v13"/></svg>
   </button>
-  <div class="brand">
+  <button id="home" class="brand" title="Start page: open a workspace's address or a saved project (Ctrl+O)">
     <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="10" width="22" height="12" rx="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10.5 10v12M21.5 10v12" stroke="currentColor" stroke-width="1.4"/><path d="M1 16h4M27 16h4" stroke="var(--c-write)" stroke-width="2"/></svg>
     <span>Fabric Explorer</span>
-  </div>
+  </button>
   <div class="ws">
     <button id="wsButton" class="ws-button" aria-haspopup="dialog" aria-expanded="false" title="Open another workspace">
       <span id="wsName">Open a workspace</span>
@@ -33,6 +34,22 @@
       <label class="pop-label" for="wsFilter">Or choose one you can access</label>
       <input id="wsFilter" class="field" type="search" placeholder="Filter workspaces" autocomplete="off">
       <ul id="wsList" class="ws-list"></ul>
+    </div>
+  </div>
+  <div class="proj">
+    <button id="projButton" class="btn proj-button" aria-haspopup="dialog" aria-expanded="false" disabled>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 2.5h8.5l2.5 2.5v8.5h-11z"/><path d="M5 2.5v3.5h5.5V2.5M5 13.5v-4h6v4"/></svg>
+      <span id="projLabel">Save project</span><i id="projDot" class="dot" title="Changes not saved yet" hidden></i>
+    </button>
+    <div id="projPop" class="pop proj-pop" role="dialog" aria-label="Save as a project" hidden>
+      <p id="projHead" class="proj-head"></p>
+      <label class="pop-label" for="projName">Project name</label>
+      <div class="paste-row">
+        <input id="projName" type="text" spellcheck="false" autocomplete="off" maxlength="80">
+        <button id="projSave" class="btn primary">Save</button>
+      </div>
+      <p id="projMsg" class="msg" role="status"></p>
+      <p class="proj-foot">Projects are folders in the projects folder (<button id="projFolder" class="linkish" type="button">show it</button>). Other projects open from the <button id="projStart" class="linkish" type="button">start page</button> (Ctrl+O).</p>
     </div>
   </div>
   <button id="reload" class="btn" title="Fetch the workspace's list of items again">Reload</button>
@@ -96,11 +113,14 @@
     <canvas id="sheet" tabindex="0" aria-label="Map of the workspace. Select an item to read its content and draw its links."></canvas>
     <div class="tools" id="tools">
       <button id="fit" class="tool" title="Fit the map to the window (F)">Fit</button>
-      <div class="seg" role="group" aria-label="Arrangement">
-        <button data-layout="free" aria-pressed="true" title="Items find their place by their links; you can drag them">Free</button>
-        <button data-layout="struct" aria-pressed="false" title="Lakehouses as columns of their schemas and tables, notebooks between the lakehouses they use">Structured</button>
+      <button id="relayout" class="tool" title="Arrange the map again in the configuration layout in use (undoes your moves in it)">Re-layout</button>
+      <div class="menu">
+        <button id="layoutBtn" class="tool" aria-haspopup="true" aria-expanded="false" title="How the map is arranged">Configuration layout 1</button>
+        <div id="layoutMenu" class="pop menu-pop layout-pop" role="menu" hidden>
+          <button role="menuitemradio" aria-checked="true" data-layout="1"><span class="ctx-check"></span><span><strong>Configuration layout 1</strong><small>The data flow step by step: a lakehouse gets a column at each stage its datasets come in</small></span></button>
+          <button role="menuitemradio" aria-checked="false" data-layout="2"><span class="ctx-check"></span><span><strong>Configuration layout 2</strong><small>Each lakehouse kept together in one column, with the notebooks in between showing where the data goes</small></span></button>
+        </div>
       </div>
-      <button id="relayout" class="tool" title="Arrange the map again">Re-layout</button>
       <div class="menu">
         <button id="viewBtn" class="tool" aria-haspopup="true" aria-expanded="false">View</button>
         <div id="viewMenu" class="pop menu-pop" hidden>
@@ -108,8 +128,7 @@
           <label><input type="checkbox" data-opt="areas" checked> Lakehouse areas</label>
           <label><input type="checkbox" data-opt="structure" checked> Workspace groups</label>
           <label><input type="checkbox" data-opt="settings" checked> Default lakehouse links</label>
-          <label><input type="checkbox" data-opt="flow" checked> Arrange data flow left to right</label>
-          <label title="Structured view: items snap into line while you drag them, and nothing can overlap"><input type="checkbox" data-opt="snap" checked> Snap and keep items apart</label>
+          <label title="Items snap into line while you drag them, and nothing can overlap"><input type="checkbox" data-opt="snap" checked> Snap and keep items apart</label>
         </div>
       </div>
       <div class="seg" role="group" aria-label="When you select something, highlight">
@@ -128,7 +147,7 @@
       <button id="theme" class="tool" title="Switch between the sheet and blueprint colours">Blueprint</button>
     </div>
 
-    <div id="mapHint" class="map-hint" aria-live="polite"></div>
+    <div id="mapHint" class="map-hint" aria-live="polite">Drag to pan, drag items to move them (Re-layout tidies up). Shift+drag selects several. + on a lakehouse shows its datasets; right-click an item for more.</div>
     <div class="map-bars">
       <div id="focusBar" class="focus-bar" role="status" hidden><span id="focusText"></span><button id="focusLeave">Leave focus</button></div>
       <div id="pinBar" class="focus-bar pin-bar" role="status" hidden><span id="pinText"></span><button id="pinOff">Unpin</button></div>

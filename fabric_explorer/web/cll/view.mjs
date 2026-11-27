@@ -284,7 +284,7 @@ export function createColumnLineageView(root, host, opts = {}) {
     if (link) {                                              // a notebook's name on its frame
       const id = link.dataset.nbItem;
       if (id && id !== st.notebook) items.push({label: "Focus on its column lineage", run: () => openNotebook(id)});
-      items.push({label: "Open in Fabric", run: () => window.open(link.getAttribute("href"), "_blank", "noopener")});
+      items.push({label: "Open in Fabric", run: () => host.open(link.getAttribute("href"))});
       if (id) items.push({label: "Show on the map", run: () => host.reveal("item:" + id)});
       return {title: link.dataset.linkName, sub: "Notebook", items};
     }
@@ -330,7 +330,7 @@ export function createColumnLineageView(root, host, opts = {}) {
     items.push({sep: true});
     const mapId = n.kind === "dataset" ? n.data.table : card ? n.data.id : "";
     if (mapId) items.push({label: "Show on the map", run: () => host.reveal(mapId)});
-    if (card && n.data.url) items.push({label: "Open in Fabric", run: () => window.open(n.data.url, "_blank", "noopener")});
+    if (card && n.data.url) items.push({label: "Open in Fabric", run: () => host.open(n.data.url)});
     if (n.kind === "dataset" && t.port) {
       const c = n.rows.find(r => r.id === t.port);
       if (c && !c.star) items.push({label: "Copy its name", run: () => navigator.clipboard.writeText(`${n.data.fullName}.${c.name}`).then(() => host.toast("Copied."), () => {})});
@@ -542,7 +542,9 @@ export function createColumnLineageView(root, host, opts = {}) {
     }
     if (d && st.mode === "notebook" && st.changedOnly) text += ", changed columns only";
     const unread = d && (d.mode === "datasets" || d.scope === "full") ? d.unread : 0;
-    bar.innerHTML = `<span>${st.loading ? '<i class="pulse"></i>' : ""}${esc(text)}</span>${st.focusOn ? '<button data-act="focus">Leave focus</button>' : ""}${unread && !st.focusOn ? `<button data-act="readall" title="Read the notebooks, pipelines, semantic models and reports not read yet, then work this out again">Read the other ${unread}</button>` : ""}`;
+    const stale = d && d.stale && !st.focusOn ? d.stale.length : 0;     // from a project that didn't keep their column lineage
+    bar.innerHTML = `<span>${st.loading ? '<i class="pulse"></i>' : ""}${esc(text)}</span>${st.focusOn ? '<button data-act="focus">Leave focus</button>' : ""}${unread && !st.focusOn ? `<button data-act="readall" title="Read the notebooks, pipelines, semantic models and reports not read yet, then work this out again">Read the other ${unread}</button>` : ""}` +
+      (stale ? `<button data-act="reread" title="Opened from a project saved by an earlier version of Fabric Explorer, which didn't keep the column lineage: read again from Fabric">${st.mode === "notebook" ? "Read it again" : `Read ${stale} again`}</button>` : "");
     bar.hidden = !text;
     renderLegend();
   }
@@ -603,7 +605,9 @@ export function createColumnLineageView(root, host, opts = {}) {
     if (!host.workspaceId()) html = `<h1>Column-Level Lineage</h1><p>Open a workspace on the map first.</p>`;
     else if (st.error && !st.data) html = `<div class="error-box"><b>${esc(st.error.message || String(st.error))}</b><p>${esc(st.error.hint || "")}</p></div><p><button class="btn" data-act="retry">Try again</button></p>`;
     else if (st.mode === "notebook" && !st.notebook) html = `<h1>Pick a notebook</h1><p>Choose a notebook on the left, or right-click a notebook on the map and choose <b>Focus on column lineage</b>. You'll see the datasets it reads and writes, every column, and what the code does to each one.</p>`;
-    else if (st.data && st.mode === "datasets" && !st.data.notebooks.length) html = `<h1>No notebooks read yet</h1><p>Column changes come from the notebooks' code. Read the notebooks first.</p><p><button class="btn primary" data-act="readall">Read all notebooks</button></p>`;
+    else if (st.data && st.mode === "datasets" && !st.data.notebooks.length) html = (st.data.stale || []).length
+      ? `<h1>Read them again for their column lineage</h1><p>What was read comes from a project saved by an earlier version of Fabric Explorer, which didn't keep what the notebooks do to columns. Reading them again from Fabric works it out; the next Save keeps it.</p><p><button class="btn primary" data-act="reread">Read ${plural(st.data.stale.length, "item")} again</button></p>`
+      : `<h1>No notebooks read yet</h1><p>Column changes come from the notebooks' code. Read the notebooks first.</p><p><button class="btn primary" data-act="readall">Read all notebooks</button></p>`;
     el.innerHTML = html ? `<div class="empty-card">${html}</div>` : "";
     el.hidden = !html;
     $("legend").hidden = !!html || !st.data;                    // nothing drawn: nothing to explain
@@ -637,7 +641,7 @@ export function createColumnLineageView(root, host, opts = {}) {
     if (st.mode === "notebook") {
       const f = d.focus || {};
       h += `<div class="d-type">Notebook column lineage</div><h2 class="d-title">${esc(f.name || "")}</h2><div class="d-actions">${f.url ? `<a class="btn" href="${esc(f.url)}" target="_blank" rel="noopener">${EXT_SVG}Open in Fabric</a>` : ""}<button class="btn" data-act="onmap">Show on the map</button></div>`;
-      if (st.error) h += `<div class="d-error"><b>${esc(st.error.message)}</b> ${esc(st.error.hint || "")}</div>`;
+      if (st.error) h += `<div class="d-error"><b>${esc(st.error.message)}</b> ${esc(st.error.hint || "")}${(d.stale || []).length ? ' <button class="btn small" data-act="reread">Read it again</button>' : ""}</div>`;
       const rows = d.ops.filter(o => o.scope === "row").length;
       h += `<p class="d-summary">Reads ${plural(d.datasets.filter(x => x.role !== "target").length, "dataset")} and writes ${plural(d.datasets.filter(x => x.role !== "source").length, "dataset")}. ${plural(d.ops.length, "definition")}: ${rows} shared by every column passing through, ${d.ops.length - rows} on single columns.</p>`;
       h += `<div class="d-sec">How to read it</div><p class="d-note">Hover a column to follow it; click to keep it lit. A balloon is a piece of the notebook's code: its letters say what it does, the number under the line is its cell and line. A bar with lanes is a shared definition (rows filtered, joined, grouped or merged): every column on a lane passes through it. Green marks a column the notebook changes.</p>`;
@@ -647,6 +651,7 @@ export function createColumnLineageView(root, host, opts = {}) {
       h += `<div class="d-type">Across datasets</div><h2 class="d-title">${esc(st.focus ? (d.datasets.find(x => x.id === st.focus) || {}).fullName || "Thread" : host.workspaceName())}</h2>`;
       h += `<p class="d-summary">${plural(d.notebooks.length, "notebook")} read, ${plural(d.datasets.length, "dataset")}. Black lines: a notebook reads one dataset and writes another. Green lines: columns that are new, altered or renamed on the way; columns copied as they are aren't shown.</p>`;
       if (d.unread) h += `<p class="d-note">${plural(d.unread, "notebook")} haven't been read yet, so their changes aren't here. <button class="btn small" data-act="readall">Read them</button></p>`;
+      if ((d.stale || []).length) h += `<p class="d-note">${plural(d.stale.length, "item")} came from a project saved by an earlier version of Fabric Explorer, which didn't keep their column lineage, so their changes aren't here. <button class="btn small" data-act="reread">Read them again</button></p>`;
       h += `<div class="d-sec">How to read it</div><p class="d-note">Hover a column to follow its thread through the notebooks; click to keep it lit. Each notebook lists the definitions that change columns, with the letters of what they do; the letters in its heading are what it does to rows.</p>`;
     }
     const notes = st.mode === "notebook" ? d.notes || [] : [];
@@ -899,14 +904,17 @@ export function createColumnLineageView(root, host, opts = {}) {
   function act(a, el) {
     if (a === "fit") fit();
     else if (a === "refresh") {
-      if (st.mode === "notebook" && st.notebook) { host.refresh(st.notebook); setTimeout(() => load(true), 400); }
-      else load(true);
+      if (st.mode === "notebook" && st.notebook) {               // worked out again once it has been read again
+        host.refresh(st.notebook); st.waiting = "refresh";
+        if (!host.busyCount()) { st.waiting = false; load(true); }
+      } else load(true);
     } else if (a === "onmap") host.reveal(st.mode === "notebook" ? "item:" + st.notebook : (st.focus || ""));
     else if (a === "reveal") host.reveal(el.dataset.id);
     else if (a === "dsfocus") openDatasets(el.dataset.id);
     else if (a === "nbfocus") openNotebook(el.dataset.id);
     else if (a === "whole") openDatasets("");
     else if (a === "readall") { st.waiting = host.readAll(["Notebook", "DataPipeline", "SemanticModel", "Report"]) > 0; if (!st.waiting) load(); }
+    else if (a === "reread") { st.waiting = host.reread((st.full && st.full.stale) || []) > 0; if (!st.waiting) load(); }
     else if (a === "retry") load();
     else if (a === "theme") { host.toggleTheme(); renderChrome(); }
     else if (a === "relayout") { st.moved.clear(); draw(); renderChrome(); }
@@ -963,7 +971,7 @@ export function createColumnLineageView(root, host, opts = {}) {
   host.on("scan", () => {
     if (!st.visible) { st.stale = true; return; }               // worked out again when the tab is shown
     renderNav();
-    if (st.waiting && !host.busyCount()) { st.waiting = false; load(); }
+    if (st.waiting && !host.busyCount()) { const again = st.waiting === "refresh"; st.waiting = false; load(again); }
   });
   // the drawing is fitted once it has a size to fit into (the tab may have been hidden while it loaded)
   new ResizeObserver(() => { if (st.visible && st.lay && st.needsFit) fit(false, true); }).observe(svg);

@@ -80,6 +80,8 @@ a { color: var(--c-read); }
 .brand { display: flex; align-items: center; gap: 8px; margin-right: 6px; white-space: nowrap; }
 .brand svg { width: 26px; height: 26px; }
 .brand span { font: 600 16px/1 var(--font-ui); font-stretch: semi-condensed; letter-spacing: 0.01em; }
+button.brand { height: 36px; padding: 0 8px; margin-left: -4px; border: 0; border-radius: 4px; background: none; color: inherit; }
+button.brand:hover { background: var(--c-hover); }
 .icon-btn {
   display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0;
   border: 1px solid transparent; border-radius: 4px; background: none; color: var(--c-ink2);
@@ -145,6 +147,15 @@ a { color: var(--c-read); }
 @keyframes pulse { 50% { opacity: 0.25; } }
 .account { font-size: 12px; color: var(--c-muted); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 
+/* the project: Save, with a dot while there are changes to save */
+.proj { position: relative; flex: none; }
+.proj-button { display: inline-flex; align-items: center; gap: 6px; }
+.proj-button svg { width: 14px; height: 14px; flex: none; }
+.proj-button .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c-write); flex: none; }
+.proj-pop { width: 400px; padding: 14px; }
+.proj-head { margin: 0 0 12px; font-size: 12.5px; color: var(--c-ink2); }
+.proj-foot { margin: 0; font-size: 12px; color: var(--c-muted); }
+
 /* ------------------------------------------------------------------ layout */
 :root { --left-w: 290px; --right-w: 380px; }
 .layout { display: grid; grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w); min-height: 0; }
@@ -202,6 +213,7 @@ body.no-left .tree, body.no-right .details { visibility: hidden; }
 .row.sel { background: var(--c-selbg); }
 .row .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .hint { margin-left: auto; padding-left: 6px; color: var(--c-muted); font-size: 11.5px; white-space: nowrap; flex: none; }
+.row .hint + .hint { margin-left: 0; }
 .tg li { display: flex; align-items: center; }
 .tg li .ext { visibility: hidden; }
 .tg li:hover .ext, .tg li:focus-within .ext { visibility: visible; }
@@ -241,6 +253,11 @@ body.no-left .tree, body.no-right .details { visibility: hidden; }
   background: none; text-align: left; font-size: 13px;
 }
 .menu-pop label:hover, .menu-pop button:hover { background: var(--c-hover); }
+.layout-pop { width: 330px; }
+.layout-pop button { align-items: flex-start; }
+.layout-pop button[aria-checked="true"] { background: var(--c-hover); }
+.layout-pop strong { display: block; font: 600 13px var(--font-ui); color: var(--c-ink); }
+.layout-pop small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.35; color: var(--c-muted); white-space: normal; }
 
 .legend {
   position: absolute; left: 10px; bottom: 10px; z-index: 2;
@@ -292,6 +309,34 @@ body.no-left .tree, body.no-right .details { visibility: hidden; }
 .empty .error-box { border-left: 3px solid var(--c-error); padding: 8px 12px; background: var(--c-card); margin-bottom: 14px; }
 .spinner { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--c-line); border-top-color: var(--c-read);
   animation: spin 0.8s linear infinite; margin-bottom: 10px; }
+
+/* the start page: (1) a workspace's address, or (2) a saved project. With nothing open it has the whole window. */
+body.starting .layout { grid-template-columns: 0 minmax(0, 1fr) 0; }
+body.starting .tree, body.starting .details { visibility: hidden; }
+body.starting .empty { background: var(--c-sheet); }
+.start-card { position: relative; width: min(940px, 100%); max-height: 100%; overflow: auto; }
+.start-back { position: absolute; top: 0; right: 0; }
+.start-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 16px; align-items: start; }
+.start-sec { min-width: 0; padding: 16px 16px 12px; background: var(--c-card); border: 1px solid var(--c-line); border-radius: 6px; }
+.start-sec h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font: 600 17px var(--font-ui); font-stretch: semi-condensed; }
+.start-sec .num { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; flex: none;
+  background: var(--c-ink); color: var(--c-sheet); font-size: 12px; }
+.empty .start-sec p { margin-bottom: 12px; font-size: 12.5px; }
+.empty .start-sec .paste-row input { background: var(--c-sheet); }
+.empty .start-sec .msg { margin-bottom: 0; }
+.offer-q { display: block; margin-bottom: 6px; color: var(--c-ink); }
+.offer { display: flex; flex-wrap: wrap; gap: 6px; }
+.proj-list { list-style: none; margin: 0; padding: 0; max-height: min(46vh, 360px); overflow: auto; border-top: 1px solid var(--c-line); }
+.proj-row { display: grid; gap: 2px; width: 100%; padding: 8px; border: 0; border-bottom: 1px solid var(--c-line); background: none; text-align: left; }
+.proj-row:hover:not(:disabled), .proj-row.on { background: var(--c-hover); }
+.proj-row:disabled { cursor: default; opacity: 0.55; }
+.pr-name { font: 600 14px var(--font-ui); font-stretch: semi-condensed; overflow-wrap: anywhere; }
+.pr-name small { font-weight: 400; color: var(--c-muted); }
+.pr-meta { font-size: 12px; color: var(--c-muted); }
+.proj-none { padding: 10px 2px; font-size: 12.5px; color: var(--c-ink2); }
+.proj-none.bad { color: var(--c-error); }
+.empty .start-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 10px 0 0; font-size: 12px; }
+.start-foot .muted { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ------------------------------------------------------------------ details */
 .details-body { overflow: auto; padding: 16px 16px 40px; }
@@ -591,3 +636,8 @@ svg.pin { width: 13px; height: 13px; flex: none; color: var(--c-ink); margin-lef
 .bar > .search { min-width: 150px; }
 .view-tabs { flex: 0 0 auto; }
 @media (max-width: 1500px) { .view-tabs button { padding: 0 8px; font-size: 12.5px; } .bar > .account { display: none; } }
+/* with nothing open the start page has the whole window: the lineage tabs wait for a workspace */
+body.starting .view-tabs { visibility: hidden; }
+/* narrower windows: the brand's and Save's words give way (their icons and tooltips stay), then the tabs tighten */
+@media (max-width: 1320px) { .bar { gap: 8px; } .brand span, #projLabel { display: none; } }
+@media (max-width: 1100px) { .bar > .search { min-width: 110px; } .view-tabs button { padding: 0 6px; font-size: 12px; } }
